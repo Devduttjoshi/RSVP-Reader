@@ -2,7 +2,11 @@ import React, { useState } from 'react';
 import { Download, Share, PlusSquare, X, Smartphone } from 'lucide-react';
 import { usePWAInstall } from '../lib/offlineRuntime';
 
-export const PWAInstallButton: React.FC = () => {
+interface PWAInstallButtonProps {
+  iconOnly?: boolean;
+}
+
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ iconOnly = false }) => {
   const { canPromptInstall, isIOSInstallable, isInstalled, promptInstall } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
@@ -22,11 +26,14 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={handleClick}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--app-border)] bg-[var(--app-surface)] text-[var(--app-text)] hover:border-[var(--app-accent)] hover:text-[var(--app-accent)] transition-colors cursor-pointer"
+        aria-label="Install RSVP Reader"
+        className={`ios-press inline-flex items-center justify-center gap-1.5 h-9 rounded-xl text-xs font-medium border border-[var(--app-border)] bg-[var(--app-surface)] text-[var(--app-text)] hover:border-[var(--app-accent)] hover:text-[var(--app-accent)] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+          iconOnly ? 'w-9 px-0' : 'px-3'
+        }`}
         title="Install RSVP Reader for offline standalone use"
       >
-        <Download className="w-3.5 h-3.5" />
-        <span className="hidden sm:inline">Install App</span>
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        {!iconOnly && <span className="hidden sm:inline">Install App</span>}
       </button>
 
       {showIOSGuide && (

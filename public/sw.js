@@ -1,4 +1,4 @@
-const CACHE_NAME = 'app-cache-v2';
+const CACHE_NAME = 'rsvp-reader-shell-v3';
 
 const APP_SHELL_ASSETS = [
   '/',
@@ -25,7 +25,15 @@ self.addEventListener('install', (event) => {
           )
         );
       })
-      .then(() => self.skipWaiting())
+      .then(async () => {
+        // Only activate immediately on first-ever setup (when no clients are controlled yet).
+        // When an existing app shell is already active, wait until the client approves the update
+        // (immediately for critical updates, or on user confirmation / 7-day expiry for non-critical).
+        const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: false });
+        if (clients.length === 0) {
+          await self.skipWaiting();
+        }
+      })
   );
 });
 
@@ -45,8 +53,30 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+
+  if (data.type === 'SKIP_WAITING' || data.type === 'APPLY_UPDATE') {
     self.skipWaiting();
+    return;
+  }
+
+  if (data.type === 'PURGE_CACHES') {
+    event.waitUntil(
+      caches
+        .keys()
+        .then((names) => Promise.all(names.map((name) => caches.delete(name))))
+        .then(() => {
+          if (event.ports && event.ports[0]) {
+            event.ports[0].postMessage({ ok: true });
+          }
+        })
+        .catch(() => {
+          if (event.ports && event.ports[0]) {
+            event.ports[0].postMessage({ ok: false });
+          }
+        })
+    );
   }
 });
 
@@ -58,12 +88,19 @@ self.addEventListener('fetch', (event) => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
   const isSameOrigin = url.origin === self.location.origin;
+
+  // NEVER cache /release.json — server release checks must always reach the network fresh
+  if (isSameOrigin && url.pathname === '/release.json') {
+    event.respondWith(fetch(new Request(request, { cache: 'no-store' })));
+    return;
+  }
+
   const isFontOrigin =
     url.origin === 'https://fonts.googleapis.com' ||
     url.origin === 'https://fonts.gstatic.com';
 
   // Vite dev-server unhashed modules (/src/*, /@*, /node_modules/*):
-  // Use Network-First with offline cache fallback so updated modules never mismatch stale cache.
+  // Network-First with offline cache fallback so dev edits stay consistent.
   const isDevModuleRoute =
     isSameOrigin &&
     (url.pathname.startsWith('/src/') ||
@@ -90,11 +127,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests (SPA reload survival): Network-First when reachable, instant cached /index.html when offline
+  // Navigation requests (SPA launch on mobile & installed PWA):
+  // Strictly Cache-First once set up so opening the app loads instantly from local storage/cache
+  // without refreshing from the server on every launch.
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_NAME);
+        const cached =
+          (await cache.match('/index.html')) ||
+          (await cache.match('/')) ||
+          (await cache.match(request, { ignoreSearch: true }));
+
+        if (cached) {
+          return cached;
+        }
+
+        // First-time setup (no cached shell yet): fetch from server and persist locally
         try {
           const networkResponse = await fetch(request);
           if (networkResponse && networkResponse.ok) {
@@ -103,12 +152,7 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         } catch {
-          const cached =
-            (await cache.match(request, { ignoreSearch: true })) ||
-            (await cache.match('/index.html')) ||
-            (await cache.match('/'));
-          if (cached) return cached;
-          return new Response('Offline shell unavailable. Reload once when connected.', {
+          return new Response('Offline shell unavailable. Connect once to finish setup.', {
             status: 503,
             headers: { 'Content-Type': 'text/plain; charset=utf-8' },
           });
@@ -118,7 +162,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-First for all immutable built static assets (/assets/*, fonts, icons, images, manifest)
+  // Cache-First for all built static assets (/assets/*, fonts, icons, images, manifest)
   const shouldCacheFirst =
     isFontOrigin ||
     (isSameOrigin &&

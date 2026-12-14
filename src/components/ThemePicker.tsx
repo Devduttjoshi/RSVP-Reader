@@ -1,10 +1,16 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Palette, Check, ChevronDown } from 'lucide-react';
-import { AppTheme, THEME_OPTIONS } from '../types/library';
+import {
+  DEFAULT_CUSTOM_THEME,
+  THEME_OPTIONS,
+  type AppTheme,
+  type CustomThemeColors,
+} from '../types/library';
 
 interface ThemePickerProps {
   theme: AppTheme;
+  customTheme?: CustomThemeColors;
   onChange: (theme: AppTheme) => void;
   compact?: boolean;
   align?: 'left' | 'right';
@@ -13,6 +19,7 @@ interface ThemePickerProps {
 
 export const ThemePicker: React.FC<ThemePickerProps> = ({
   theme,
+  customTheme = DEFAULT_CUSTOM_THEME,
   onChange,
   compact = false,
   align = 'right',
@@ -23,7 +30,27 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
 
-  const activeTheme = THEME_OPTIONS.find((item) => item.id === theme) ?? THEME_OPTIONS[0];
+  const allOptions: Array<{
+    id: AppTheme;
+    label: string;
+    swatchBg: string;
+    swatchAccent: string;
+  }> = [
+    ...THEME_OPTIONS.map((t) => ({
+      id: t.id,
+      label: t.label,
+      swatchBg: t.swatchBg,
+      swatchAccent: t.swatchAccent,
+    })),
+    {
+      id: 'custom',
+      label: 'Custom',
+      swatchBg: customTheme.bg,
+      swatchAccent: customTheme.accent,
+    },
+  ];
+
+  const activeTheme = allOptions.find((item) => item.id === theme) ?? allOptions[0];
 
   const updatePosition = useCallback(() => {
     const btn = triggerRef.current;
@@ -32,7 +59,7 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
     const menuWidth = 196;
     const viewportW = window.innerWidth;
     const viewportH = window.innerHeight;
-    const estimatedMenuHeight = 250;
+    const estimatedMenuHeight = 290;
 
     let left = align === 'right' ? rect.right - menuWidth : rect.left;
     left = Math.max(8, Math.min(left, viewportW - menuWidth - 8));
@@ -94,11 +121,12 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
         }}
         className={
           triggerClassName ??
-          'inline-flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--app-border)] bg-[var(--app-surface)] text-[var(--app-text)] hover:border-[var(--app-accent)] transition-colors whitespace-nowrap shrink-0 cursor-pointer'
+          'inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--app-border)] bg-[var(--app-surface)] text-[var(--app-text)] hover:border-[var(--app-accent)] transition-colors whitespace-nowrap shrink-0 cursor-pointer'
         }
         aria-haspopup="listbox"
         aria-expanded={open}
-        title="Switch reading theme"
+        aria-label={`Switch reading theme (${activeTheme.label})`}
+        title={`Theme: ${activeTheme.label}`}
       >
         <span
           className="w-3.5 h-3.5 rounded-full border border-black/20 dark:border-white/25 shrink-0 flex items-center justify-center"
@@ -110,7 +138,7 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
           />
         </span>
         {!compact && <span className="hidden sm:inline">{activeTheme.label}</span>}
-        <ChevronDown className="w-3.5 h-3.5 opacity-60 shrink-0" />
+        {!compact && <ChevronDown className="w-3.5 h-3.5 opacity-60 shrink-0" />}
       </button>
 
       {open &&
@@ -128,7 +156,7 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
               <Palette className="w-3 h-3" />
               <span>Theme</span>
             </div>
-            {THEME_OPTIONS.map((option) => {
+            {allOptions.map((option) => {
               const isSelected = option.id === theme;
               return (
                 <button

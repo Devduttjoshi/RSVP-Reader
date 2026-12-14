@@ -1,9 +1,14 @@
 import {
+  DEFAULT_CUSTOM_THEME,
   isValidTheme,
   type AppTheme,
   type BookChapter,
   type BookRecord,
   type BookReview,
+  type CustomThemeColors,
+  type FontSizeLevel,
+  type LibrarySortOption,
+  type ReaderMode,
   type ReadingSession,
   type SharedFavorite,
 } from '../types/library';
@@ -12,6 +17,7 @@ import {
   exportAllChaptersFromVault,
   importChaptersToVault,
 } from './indexedDbVault';
+import { sanitizeCustomTheme } from './themeEngine';
 
 const KEYS = {
   BOOKS: 'folio_local_books_v1',
@@ -25,8 +31,27 @@ export interface LocalPrefs {
   dailyGoalMinutes: number;
   defaultWpm: number;
   dynamicWpm: boolean;
+  smartPauses: boolean;
+  defaultReaderMode: ReaderMode;
+  defaultFontSizeLevel: FontSizeLevel;
+  defaultLibrarySort: LibrarySortOption;
+  autoSync: boolean;
   theme: AppTheme;
+  customTheme: CustomThemeColors;
 }
+
+export const DEFAULT_LOCAL_PREFS: LocalPrefs = {
+  dailyGoalMinutes: 25,
+  defaultWpm: 320,
+  dynamicWpm: false,
+  smartPauses: true,
+  defaultReaderMode: 'rsvp',
+  defaultFontSizeLevel: 1,
+  defaultLibrarySort: 'recent',
+  autoSync: true,
+  theme: 'obsidian',
+  customTheme: { ...DEFAULT_CUSTOM_THEME },
+};
 
 export interface LibraryBackupPayload {
   app: 'RSVP Reader';
@@ -53,7 +78,10 @@ export function loadLocalBooks(): BookRecord[] {
     if (!Array.isArray(parsed)) return [];
     const cleaned = parsed
       .filter((book) => book && typeof book.id === 'string' && !isLegacySampleBook(book))
-      .map((book) => ({ ...book, storageType: 'device' as const }));
+      .map((book) => ({
+        ...book,
+        storageType: book.storageType === 'cloud' ? ('cloud' as const) : ('device' as const),
+      }));
     if (cleaned.length !== parsed.length) {
       saveLocalBooks(cleaned);
     }
@@ -157,20 +185,56 @@ export function saveLocalSharedFavorites(items: SharedFavorite[]): void {
   }
 }
 
+function isValidReaderMode(val: unknown): val is ReaderMode {
+  return val === 'rsvp' || val === 'sentence' || val === 'page';
+}
+
+function isValidSort(val: unknown): val is LibrarySortOption {
+  return val === 'recent' || val === 'title' || val === 'progress' || val === 'rating';
+}
+
+function toFontSizeLevel(val: unknown, fallback: FontSizeLevel): FontSizeLevel {
+  if (val === 0 || val === 1 || val === 2) return val;
+  return fallback;
+}
+
 export function loadLocalPrefs(): LocalPrefs {
   try {
     const raw = localStorage.getItem(KEYS.PREFS);
-    if (!raw) return { dailyGoalMinutes: 25, defaultWpm: 320, dynamicWpm: false, theme: 'obsidian' };
+    if (!raw) return { ...DEFAULT_LOCAL_PREFS, customTheme: { ...DEFAULT_CUSTOM_THEME } };
     const parsed = JSON.parse(raw) as Partial<LocalPrefs>;
     return {
       dailyGoalMinutes:
-        typeof parsed.dailyGoalMinutes === 'number' ? parsed.dailyGoalMinutes : 25,
-      defaultWpm: typeof parsed.defaultWpm === 'number' ? parsed.defaultWpm : 320,
-      dynamicWpm: typeof parsed.dynamicWpm === 'boolean' ? parsed.dynamicWpm : false,
-      theme: isValidTheme(parsed.theme) ? parsed.theme : 'obsidian',
+        typeof parsed.dailyGoalMinutes === 'number'
+          ? Math.max(1, Math.min(600, Math.round(parsed.dailyGoalMinutes)))
+          : DEFAULT_LOCAL_PREFS.dailyGoalMinutes,
+      defaultWpm:
+        typeof parsed.defaultWpm === 'number'
+          ? Math.max(100, Math.min(900, Math.round(parsed.defaultWpm)))
+          : DEFAULT_LOCAL_PREFS.defaultWpm,
+      dynamicWpm:
+        typeof parsed.dynamicWpm === 'boolean' ? parsed.dynamicWpm : DEFAULT_LOCAL_PREFS.dynamicWpm,
+      smartPauses:
+        typeof parsed.smartPauses === 'boolean'
+          ? parsed.smartPauses
+          : DEFAULT_LOCAL_PREFS.smartPauses,
+      defaultReaderMode: isValidReaderMode(parsed.defaultReaderMode)
+        ? parsed.defaultReaderMode
+        : DEFAULT_LOCAL_PREFS.defaultReaderMode,
+      defaultFontSizeLevel: toFontSizeLevel(
+        parsed.defaultFontSizeLevel,
+        DEFAULT_LOCAL_PREFS.defaultFontSizeLevel
+      ),
+      defaultLibrarySort: isValidSort(parsed.defaultLibrarySort)
+        ? parsed.defaultLibrarySort
+        : DEFAULT_LOCAL_PREFS.defaultLibrarySort,
+      autoSync:
+        typeof parsed.autoSync === 'boolean' ? parsed.autoSync : DEFAULT_LOCAL_PREFS.autoSync,
+      theme: isValidTheme(parsed.theme) ? parsed.theme : DEFAULT_LOCAL_PREFS.theme,
+      customTheme: sanitizeCustomTheme(parsed.customTheme),
     };
   } catch {
-    return { dailyGoalMinutes: 25, defaultWpm: 320, dynamicWpm: false, theme: 'obsidian' };
+    return { ...DEFAULT_LOCAL_PREFS, customTheme: { ...DEFAULT_CUSTOM_THEME } };
   }
 }
 
@@ -180,6 +244,55 @@ export function saveLocalPrefs(prefs: LocalPrefs): void {
   } catch {
     // ignore
   }
+}
+
+/**
+ * Clears cached library records in localStorage prior to a fresh server re-hydration
+ * during critical updates, while preserving user preferences and release metadata.
+ */
+export function clearCachedLibraryTables(): void {
+  try {
+    localStorage.removeItem(KEYS.BOOKS);
+    localStorage.removeItem(KEYS.SESSIONS);
+    localStorage.removeItem(KEYS.REVIEWS);
+    localStorage.removeItem(KEYS.SHARED);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Re-sanitizes and re-writes all localStorage library tables against the current schema.
+ * Used during critical updates when offline or running in local-only mode.
+ */
+export function revalidateLocalDatabase(): {
+  books: BookRecord[];
+  sessions: ReadingSession[];
+  reviews: BookReview[];
+  sharedFavorites: SharedFavorite[];
+  prefs: LocalPrefs;
+} {
+  const books = loadLocalBooks()
+    .map((b) => sanitizeBookRecord(b))
+    .filter((b): b is BookRecord => b !== null);
+  const sessions = loadLocalSessions()
+    .map((s) => sanitizeSession(s))
+    .filter((s): s is ReadingSession => s !== null);
+  const reviews = loadLocalReviews()
+    .map((r) => sanitizeReview(r))
+    .filter((r): r is BookReview => r !== null);
+  const sharedFavorites = loadLocalSharedFavorites()
+    .map((item) => sanitizeSharedFavorite(item))
+    .filter((item): item is SharedFavorite => item !== null);
+  const prefs = loadLocalPrefs();
+
+  saveLocalBooks(books);
+  saveLocalSessions(sessions);
+  saveLocalReviews(reviews);
+  saveLocalSharedFavorites(sharedFavorites);
+  saveLocalPrefs(prefs);
+
+  return { books, sessions, reviews, sharedFavorites, prefs };
 }
 
 export async function exportLibraryBackup(): Promise<LibraryBackupPayload> {
@@ -265,7 +378,7 @@ function sanitizeBookRecord(raw: unknown): BookRecord | null {
     genre: typeof b.genre === 'string' && b.genre.trim() ? b.genre.trim().slice(0, 60) : 'Fiction',
     description: typeof b.description === 'string' ? b.description.trim().slice(0, 2000) : '',
     coverUrl: sanitizeBackupCoverUrl(b.coverUrl),
-    storageType: 'device',
+    storageType: b.storageType === 'cloud' ? 'cloud' : 'device',
     totalWords,
     totalChapters: toSafeFiniteInt(b.totalChapters, 1, 0, 2000),
     currentChapterIndex: toSafeFiniteInt(b.currentChapterIndex, 0, 0, 2000),
@@ -452,7 +565,26 @@ export async function importLibraryBackup(
       typeof parsed.prefs?.dynamicWpm === 'boolean'
         ? parsed.prefs.dynamicWpm
         : currentPrefs.dynamicWpm,
+    smartPauses:
+      typeof parsed.prefs?.smartPauses === 'boolean'
+        ? parsed.prefs.smartPauses
+        : currentPrefs.smartPauses,
+    defaultReaderMode: isValidReaderMode(parsed.prefs?.defaultReaderMode)
+      ? parsed.prefs.defaultReaderMode
+      : currentPrefs.defaultReaderMode,
+    defaultFontSizeLevel: toFontSizeLevel(
+      parsed.prefs?.defaultFontSizeLevel,
+      currentPrefs.defaultFontSizeLevel
+    ),
+    defaultLibrarySort: isValidSort(parsed.prefs?.defaultLibrarySort)
+      ? parsed.prefs.defaultLibrarySort
+      : currentPrefs.defaultLibrarySort,
+    autoSync:
+      typeof parsed.prefs?.autoSync === 'boolean' ? parsed.prefs.autoSync : currentPrefs.autoSync,
     theme: isValidTheme(parsed.prefs?.theme) ? parsed.prefs.theme : currentPrefs.theme,
+    customTheme: parsed.prefs?.customTheme
+      ? sanitizeCustomTheme(parsed.prefs.customTheme)
+      : currentPrefs.customTheme,
   };
 
   saveLocalBooks(nextBooks);

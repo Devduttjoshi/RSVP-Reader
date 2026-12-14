@@ -1,4 +1,4 @@
-import { BarChart3, BookOpen, Heart, MessageSquareText } from 'lucide-react';
+import { BarChart3, BookOpen, Heart, MessageSquareText, Settings } from 'lucide-react';
 import type { AppTab } from '../../types/library';
 
 interface TabBarProps {
@@ -15,11 +15,12 @@ const TAB_ITEMS: ReadonlyArray<{
   { id: 'statistics', label: 'Stats', Icon: BarChart3 },
   { id: 'reviews', label: 'Reviews', Icon: MessageSquareText },
   { id: 'shared', label: 'Favorites', Icon: Heart },
+  { id: 'settings', label: 'Settings', Icon: Settings },
 ];
 
 /**
  * Native-style iOS UITabBar fixed at the bottom on mobile screens (< md).
- * Uses frosted translucent material, safe-area bottom inset, and >= 48px touch targets.
+ * Uses frosted translucent material, safe-area bottom inset, and >= 44px touch targets.
  */
 export function TabBar({ activeTab, onSelect }: TabBarProps) {
   return (
@@ -27,7 +28,7 @@ export function TabBar({ activeTab, onSelect }: TabBarProps) {
       aria-label="Primary mobile navigation"
       className="md:hidden fixed inset-x-0 bottom-0 z-40 ios-glass border-t border-[var(--app-border)] pb-safe"
     >
-      <div className="grid grid-cols-4 h-[54px] max-w-lg mx-auto px-1">
+      <div className="grid grid-cols-5 h-[54px] max-w-lg mx-auto px-1">
         {TAB_ITEMS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
           return (

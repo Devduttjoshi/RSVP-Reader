@@ -2,7 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { haptic } from '../lib/haptics';
 import type { AppTab, BookChapter, BookRecord, ReaderMode } from '../types/library';
 
-const VALID_TABS: ReadonlySet<string> = new Set(['library', 'statistics', 'reviews', 'shared']);
+const VALID_TABS: ReadonlySet<string> = new Set([
+  'library',
+  'statistics',
+  'reviews',
+  'shared',
+  'settings',
+]);
 
 function readTabFromHash(): AppTab {
   if (typeof window === 'undefined') return 'library';

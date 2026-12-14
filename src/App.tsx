@@ -1,15 +1,24 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
+  ArrowUpCircle,
   BookOpen,
-  Database,
+  Cloud,
   Search,
+  ShieldAlert,
   Upload,
+  User as UserIcon,
   X,
 } from 'lucide-react';
 import { useAppCoordinator } from './hooks/useAppCoordinator';
+import { useAppUpdates } from './hooks/useAppUpdates';
+import { useCongestedView } from './hooks/useCongestedView';
+import { useFirebaseAuth } from './hooks/useFirebaseAuth';
 import { useLibraryStore } from './hooks/useLibraryStore';
 import { IOS_TOAST_SPRING, haptic } from './lib/haptics';
+import type { LibrarySortOption } from './types/library';
+import { AccountSheet } from './components/AccountSheet';
+import { AppUpdateSheet } from './components/AppUpdateSheet';
 import { BookCard } from './components/BookCard';
 import { BookCoverArt } from './components/BookCoverArt';
 import { BookDetailDrawer } from './components/BookDetailDrawer';
@@ -17,19 +26,31 @@ import { DataBackupModal } from './components/DataBackupModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReaderStudio } from './components/ReaderStudio';
 import { ReviewsView } from './components/ReviewsView';
+import { SettingsView } from './components/SettingsView';
 import { SharedFavoritesView } from './components/SharedFavoritesView';
 import { StatsDashboard } from './components/StatsDashboard';
-import { ThemePicker } from './components/ThemePicker';
 import { UploadEpubModal } from './components/UploadEpubModal';
 import { SegmentedControl } from './components/ios/SegmentedControl';
 import { TabBar } from './components/ios/TabBar';
 
 type LibraryFilterTab = 'all' | 'reading' | 'completed' | 'unread' | 'favorites';
-type SortOption = 'recent' | 'title' | 'progress' | 'rating';
 
 export default function App() {
-  // MVVM Observable Store (persistent library, stats, reviews, preferences)
-  const store = useLibraryStore();
+  // Firebase Authentication (Google Sign-In for Firestore cloud sync)
+  const authState = useFirebaseAuth();
+  const [accountOpen, setAccountOpen] = useState(false);
+
+  // MVVM Observable Store (offline-first local cache + live Firestore cloud sync when signed in)
+  const store = useLibraryStore({
+    user: authState.user,
+    authReady: authState.authReady,
+  });
+
+  // Server-side Release & Update Policy (local-first mobile launch, immediate critical + DB refresh, 7-day non-critical)
+  const updates = useAppUpdates({
+    onRefreshDatabase: store.refreshDatabaseForCriticalUpdate,
+    onNotify: store.showToast,
+  });
 
   // iOS Coordinator (tab navigation, sheet presentation, reader launch, draft guards)
   const coordinator = useAppCoordinator({
@@ -39,12 +60,24 @@ export default function App() {
     showToast: store.showToast,
   });
 
-  // View-local library filtering & drag-drop state
+  // Dynamically detect congested header view so buttons collapse cleanly to icon-only
+  const headerContainerRef = useRef<HTMLDivElement | null>(null);
+  const isNarrowMobile = useCongestedView(headerContainerRef, 440);
+  const isMediumDesktop = useCongestedView(headerContainerRef, 920);
+  const isHeaderDesktop = !useCongestedView(headerContainerRef, 768);
+  const isHeaderCongested = isNarrowMobile || (isHeaderDesktop && isMediumDesktop);
+
+  // View-local library filtering & drag-drop state (initialized from app-wide Settings default)
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<LibraryFilterTab>('all');
   const [genreFilter, setGenreFilter] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<SortOption>('recent');
+  const [sortBy, setSortBy] = useState<LibrarySortOption>(() => store.prefs.defaultLibrarySort);
   const [isLibraryDragging, setIsLibraryDragging] = useState(false);
+
+  // Keep Library sort in sync whenever defaultLibrarySort is updated in Settings
+  useEffect(() => {
+    setSortBy(store.prefs.defaultLibrarySort);
+  }, [store.prefs.defaultLibrarySort]);
 
   const handleLibraryFileDrop = useCallback(
     (e: React.DragEvent) => {
@@ -114,10 +147,13 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen bg-[var(--app-bg)] text-[var(--app-text)] flex flex-col transition-colors duration-200">
+      <div className="min-h-screen max-w-full overflow-x-clip bg-[var(--app-bg)] text-[var(--app-text)] flex flex-col transition-colors duration-200">
         {/* Fixed Notch-Safe Frosted iOS Navigation Bar */}
         <header className="fixed top-0 inset-x-0 z-30 ios-glass border-b border-[var(--app-border)] pt-safe px-safe">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-4 sm:gap-6">
+          <div
+            ref={headerContainerRef}
+            className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-3 sm:gap-6 min-w-0"
+          >
             {/* Zone 1: Brand Wordmark */}
             <button
               type="button"
@@ -129,7 +165,7 @@ export default function App() {
 
             {/* Zone 2: Desktop Primary Navigation */}
             <nav
-              className="hidden md:flex items-center gap-7 text-sm font-medium"
+              className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-medium min-w-0"
               aria-label="Primary navigation"
             >
               {(
@@ -138,6 +174,7 @@ export default function App() {
                   { id: 'statistics', label: 'Stats' },
                   { id: 'reviews', label: 'Reviews' },
                   { id: 'shared', label: 'Favorites' },
+                  { id: 'settings', label: 'Settings' },
                 ] as const
               ).map((item) => (
                 <button
@@ -162,38 +199,87 @@ export default function App() {
               ))}
             </nav>
 
-            {/* Zone 3: Quiet utilities + 1 Primary CTA */}
-            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-              <ThemePicker
-                theme={store.prefs.theme}
-                onChange={store.updateTheme}
-                compact
-                triggerClassName="ios-press inline-flex items-center justify-center gap-1 h-9 px-2 rounded-xl text-xs text-[var(--app-muted)] hover:text-[var(--app-text)] hover:bg-[var(--app-surface-2)] whitespace-nowrap shrink-0 cursor-pointer"
-              />
+            {/* Zone 3: Server Update Indicator + Cloud Sync + Adaptive Primary Action */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {updates.availableUpdate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic.selection();
+                    updates.setUpdateSheetOpen(true);
+                  }}
+                  title={`${updates.availableUpdate.reasonLabel}: v${updates.availableUpdate.manifest.version}`}
+                  aria-label={`${updates.availableUpdate.reasonLabel} available: version ${updates.availableUpdate.manifest.version}`}
+                  className={`ios-press relative inline-flex items-center justify-center gap-1.5 h-9 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isHeaderCongested ? 'w-9 px-0' : 'px-3'
+                  } ${
+                    updates.availableUpdate.effectiveSeverity === 'critical'
+                      ? 'border-red-500/40 bg-red-500/12 text-red-500 hover:bg-red-500/20'
+                      : 'border-[var(--app-accent)]/40 bg-[var(--app-accent-soft)] text-[var(--app-accent)] hover:border-[var(--app-accent)]'
+                  }`}
+                >
+                  {updates.availableUpdate.effectiveSeverity === 'critical' ? (
+                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  {!isHeaderCongested && (
+                    <span>
+                      {updates.availableUpdate.effectiveSeverity === 'critical'
+                        ? 'Critical Update'
+                        : `v${updates.availableUpdate.manifest.version}`}
+                    </span>
+                  )}
+                  <span
+                    className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ${
+                      updates.availableUpdate.effectiveSeverity === 'critical'
+                        ? 'bg-red-500'
+                        : 'bg-[var(--app-accent)]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={() => {
                   haptic.selection();
-                  coordinator.setBackupOpen(true);
+                  setAccountOpen(true);
                 }}
-                title="Backup & Restore"
-                aria-label="Backup and restore library"
+                title={authState.user ? `Cloud Sync (${authState.user.email || 'Signed in'})` : 'Cloud Sync'}
+                aria-label={authState.user ? 'Open Cloud Sync account' : 'Sign in for Cloud Sync'}
                 className="ios-press w-9 h-9 rounded-xl flex items-center justify-center text-[var(--app-muted)] hover:text-[var(--app-text)] hover:bg-[var(--app-surface-2)] shrink-0 cursor-pointer"
               >
-                <Database className="w-4 h-4" />
+                {authState.user ? (
+                  authState.user.photoURL ? (
+                    <img
+                      src={authState.user.photoURL}
+                      alt={authState.user.displayName || 'Account'}
+                      referrerPolicy="no-referrer"
+                      className="w-6 h-6 rounded-full object-cover border border-[var(--app-border)]"
+                    />
+                  ) : (
+                    <UserIcon className="w-4 h-4 text-[var(--app-accent)]" />
+                  )
+                ) : (
+                  <Cloud className="w-4 h-4" />
+                )}
               </button>
 
-              <PWAInstallButton />
+              <PWAInstallButton iconOnly={isHeaderCongested} />
 
               <button
                 type="button"
                 onClick={() => coordinator.openUpload(null)}
-                className="ios-press inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium text-white bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+                title="Import EPUB"
+                aria-label="Import EPUB"
+                className={`ios-press inline-flex items-center justify-center gap-1.5 h-9 text-xs font-medium text-[var(--app-accent-fg)] bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] rounded-xl whitespace-nowrap shrink-0 cursor-pointer ${
+                  isHeaderCongested ? 'w-9 px-0' : 'px-3.5'
+                }`}
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span className="sm:hidden">Import</span>
-                <span className="hidden sm:inline">Import EPUB</span>
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                {!isHeaderCongested && <span>Import EPUB</span>}
               </button>
             </div>
           </div>
@@ -206,7 +292,7 @@ export default function App() {
 
         {/* Main Content Canvas — extra bottom padding on mobile for fixed iOS TabBar */}
         <main
-          className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-24 md:py-9"
+          className="flex-1 max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-24 md:py-9"
           onDragOver={(e) => {
             if (coordinator.activeTab !== 'library') return;
             e.preventDefault();
@@ -263,7 +349,12 @@ export default function App() {
                     <section aria-label="Continue reading">
                       <button
                         type="button"
-                        onClick={() => void coordinator.launchReader(continueReadingBook, 'rsvp')}
+                        onClick={() =>
+                          void coordinator.launchReader(
+                            continueReadingBook,
+                            store.prefs.defaultReaderMode
+                          )
+                        }
                         className="ios-press group w-full sm:max-w-md bg-[var(--app-surface)] border border-[var(--app-border)] hover:border-[var(--app-accent)]/60 rounded-2xl p-3.5 flex items-center gap-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] cursor-pointer"
                       >
                         <div className="w-14 sm:w-16 shrink-0 rounded-lg overflow-hidden border border-[var(--app-border)] shadow-sm">
@@ -358,7 +449,7 @@ export default function App() {
                             value={sortBy}
                             onChange={(e) => {
                               haptic.selection();
-                              setSortBy(e.target.value as SortOption);
+                              setSortBy(e.target.value as LibrarySortOption);
                             }}
                             aria-label="Sort books"
                             className="px-3 py-2 text-xs font-medium text-[var(--app-text)] bg-[var(--app-surface)] border border-[var(--app-border)] rounded-xl focus:outline-none focus:border-[var(--app-accent)]"
@@ -418,6 +509,7 @@ export default function App() {
               dailyGoalMinutes={store.prefs.dailyGoalMinutes}
               deviceVaultStats={store.deviceVaultStats}
               theme={store.prefs.theme}
+              customTheme={store.prefs.customTheme}
               onUpdateDailyGoal={store.updateDailyGoal}
               onResumeBook={(b, mode) => void coordinator.launchReader(b, mode)}
             />
@@ -443,6 +535,46 @@ export default function App() {
               onDeleteSharedFavorite={store.deleteSharedFavorite}
               onLaunchReader={(b, mode) => void coordinator.launchReader(b, mode)}
               onOpenBook={(b) => coordinator.openBookDetail(b.id)}
+            />
+          )}
+
+          {coordinator.activeTab === 'settings' && (
+            <SettingsView
+              prefs={store.prefs}
+              deviceVaultStats={store.deviceVaultStats}
+              counts={{
+                books: store.books.length,
+                sessions: store.sessions.length,
+                reviews: store.reviews.length,
+                shared: store.sharedFavorites.length,
+              }}
+              user={authState.user}
+              signingIn={authState.signingIn}
+              syncingLocal={store.syncingLocal}
+              authError={authState.authError}
+              unsyncedLocalCount={store.unsyncedLocalCount}
+              onUpdateTheme={store.updateTheme}
+              onUpdateCustomTheme={store.updateCustomTheme}
+              onUpdateDefaultWpm={store.updateWpmPreference}
+              onUpdateDynamicWpm={store.updateDynamicWpm}
+              onUpdateSmartPauses={store.updateSmartPauses}
+              onUpdateDefaultReaderMode={store.updateDefaultReaderMode}
+              onUpdateDefaultFontSize={store.updateDefaultFontSizeLevel}
+              onUpdateDailyGoal={store.updateDailyGoal}
+              onUpdateDefaultLibrarySort={store.updateDefaultLibrarySort}
+              onUpdateAutoSync={store.updateAutoSync}
+              onResetDefaults={store.resetDefaultPrefs}
+              onSignIn={authState.signInWithGoogle}
+              onSignOut={authState.signOutUser}
+              onSyncLocalToCloud={() => store.syncLocalDataToCloud()}
+              onOpenBackupModal={() => coordinator.setBackupOpen(true)}
+              onExportJsonBackup={store.exportJsonBackup}
+              currentRelease={updates.currentRelease}
+              availableUpdate={updates.availableUpdate}
+              checkingUpdate={updates.checking}
+              lastCheckedAt={updates.releaseState.lastCheckedAt}
+              onCheckForUpdates={() => updates.checkForUpdates({ manual: true })}
+              onOpenUpdateSheet={() => updates.setUpdateSheetOpen(true)}
             />
           )}
         </main>
@@ -473,6 +605,34 @@ export default function App() {
           }}
           onExportJson={store.exportJsonBackup}
           onImportJson={store.importJsonBackup}
+        />
+
+        <AccountSheet
+          isOpen={accountOpen}
+          onClose={() => setAccountOpen(false)}
+          user={authState.user}
+          signingIn={authState.signingIn}
+          syncingLocal={store.syncingLocal}
+          authError={authState.authError}
+          bookCount={store.books.length}
+          unsyncedLocalCount={store.unsyncedLocalCount}
+          autoSync={store.prefs.autoSync}
+          onToggleAutoSync={store.updateAutoSync}
+          onSignIn={authState.signInWithGoogle}
+          onSignOut={authState.signOutUser}
+          onSyncLocalToCloud={() => store.syncLocalDataToCloud()}
+        />
+
+        <AppUpdateSheet
+          isOpen={updates.updateSheetOpen}
+          onClose={() => updates.setUpdateSheetOpen(false)}
+          currentRelease={updates.currentRelease}
+          availableUpdate={updates.availableUpdate}
+          applyStage={updates.applyStage}
+          applyError={updates.applyError}
+          isCriticalBlocking={updates.isCriticalBlocking}
+          onApplyUpdate={() => updates.applyUpdate()}
+          onDeferUpdate={updates.deferNonCriticalUpdate}
         />
 
         <BookDetailDrawer
@@ -507,10 +667,15 @@ export default function App() {
             initialChapterIndex={coordinator.readerLaunch.chapterIndex}
             defaultWpm={store.prefs.defaultWpm}
             defaultDynamicWpm={store.prefs.dynamicWpm}
+            defaultSmartPauses={store.prefs.smartPauses}
+            defaultFontSizeLevel={store.prefs.defaultFontSizeLevel}
             theme={store.prefs.theme}
+            customTheme={store.prefs.customTheme}
             onThemeChange={store.updateTheme}
             onWpmChange={store.updateWpmPreference}
             onDynamicWpmChange={store.updateDynamicWpm}
+            onSmartPausesChange={store.updateSmartPauses}
+            onFontSizeLevelChange={store.updateDefaultFontSizeLevel}
             onSaveProgress={store.saveProgress}
             onLogSession={store.logSession}
             onClose={coordinator.closeReader}

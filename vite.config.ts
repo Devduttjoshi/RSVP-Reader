@@ -27,6 +27,18 @@ export default defineConfig(() => {
           }
         },
       },
+      // Ensures /release.json is never cached by the dev server so update checks see live changes.
+      {
+        name: 'release-manifest-no-store',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            if (req.url && req.url.split('?')[0] === '/release.json') {
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+            }
+            next();
+          });
+        },
+      },
     ],
     resolve: {
       alias: {

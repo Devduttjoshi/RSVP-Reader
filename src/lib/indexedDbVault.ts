@@ -222,3 +222,63 @@ export async function getDeviceVaultStats(): Promise<{ bookCount: number; totalB
     db?.close();
   }
 }
+
+/**
+ * Refreshes IndexedDB vault during critical updates:
+ * - Removes orphaned chapter/file records whose bookId is no longer in the library
+ * - Optionally purges cached copies of cloud-backed chapters so they re-hydrate cleanly from Firestore
+ * - Preserves device-only books and raw .epub binaries so offline libraries are never lost
+ */
+export async function refreshDeviceVaultIntegrity(
+  validBookIds: Set<string>,
+  options?: { purgeCloudChapters?: boolean; cloudBookIds?: Set<string> }
+): Promise<{ prunedEntries: number }> {
+  let db: IDBDatabase | null = null;
+  let prunedEntries = 0;
+  try {
+    db = await openVault();
+    const tx = db.transaction([STORE_CHAPTERS, STORE_FILES], 'readwrite');
+    const chapterStore = tx.objectStore(STORE_CHAPTERS);
+    const fileStore = tx.objectStore(STORE_FILES);
+
+    const chapterKeys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+      const req = chapterStore.getAllKeys();
+      req.onsuccess = () => resolve(req.result ?? []);
+      req.onerror = () => reject(req.error);
+    });
+
+    for (const key of chapterKeys) {
+      const id = String(key);
+      const isOrphan = !validBookIds.has(id);
+      const shouldPurgeCloud = Boolean(
+        options?.purgeCloudChapters && options.cloudBookIds?.has(id)
+      );
+      if (isOrphan || shouldPurgeCloud) {
+        chapterStore.delete(key);
+        prunedEntries += 1;
+      }
+    }
+
+    const fileKeys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+      const req = fileStore.getAllKeys();
+      req.onsuccess = () => resolve(req.result ?? []);
+      req.onerror = () => reject(req.error);
+    });
+
+    for (const key of fileKeys) {
+      const id = String(key);
+      if (!validBookIds.has(id)) {
+        fileStore.delete(key);
+        prunedEntries += 1;
+      }
+    }
+
+    await awaitTransaction(tx, 'Failed to refresh device vault');
+    return { prunedEntries };
+  } catch {
+    return { prunedEntries };
+  } finally {
+    db?.close();
+  }
+}
+

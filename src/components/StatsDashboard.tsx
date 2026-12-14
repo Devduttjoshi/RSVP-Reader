@@ -12,9 +12,11 @@ import {
 } from 'recharts';
 import { BookOpen, Check, ChevronRight, Play } from 'lucide-react';
 import {
+  DEFAULT_CUSTOM_THEME,
   getLocalDateKey,
   type AppTheme,
   type BookRecord,
+  type CustomThemeColors,
   type ReaderMode,
   type ReadingSession,
 } from '../types/library';
@@ -27,12 +29,13 @@ interface StatsDashboardProps {
   dailyGoalMinutes: number;
   deviceVaultStats: { bookCount: number; totalBytes: number };
   theme: AppTheme;
+  customTheme?: CustomThemeColors;
   onUpdateDailyGoal: (minutes: number) => Promise<void>;
   onResumeBook: (book: BookRecord, mode: ReaderMode) => void;
 }
 
 const CHART_PALETTES: Record<
-  AppTheme,
+  Exclude<AppTheme, 'custom'>,
   {
     grid: string;
     tick: string;
@@ -114,13 +117,26 @@ export function StatsDashboard({
   sessions,
   dailyGoalMinutes,
   theme,
+  customTheme = DEFAULT_CUSTOM_THEME,
   onUpdateDailyGoal,
   onResumeBook,
 }: StatsDashboardProps) {
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(dailyGoalMinutes);
 
-  const palette = CHART_PALETTES[theme];
+  const palette =
+    theme === 'custom'
+      ? {
+          grid: customTheme.border,
+          tick: customTheme.muted,
+          tooltipBg: customTheme.surface,
+          tooltipBorder: customTheme.border,
+          tooltipText: customTheme.text,
+          barFill: customTheme.accent,
+          lineStroke: customTheme.text,
+          dotFill: customTheme.accent,
+        }
+      : CHART_PALETTES[theme];
   const chartTooltipStyle = {
     backgroundColor: palette.tooltipBg,
     borderColor: palette.tooltipBorder,

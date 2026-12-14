@@ -19,12 +19,15 @@ import {
 } from 'lucide-react';
 import { computeDynamicWordDelayMs, tokenizeBookChapters } from '../lib/epubParser';
 import { getPageTypography, paginateChapterByViewport } from '../lib/chapterPaginator';
+import { useCongestedView } from '../hooks/useCongestedView';
 import { ThemePicker } from './ThemePicker';
 import type {
   AppTheme,
   BookChapter,
   BookRecord,
   BookStatus,
+  CustomThemeColors,
+  FontSizeLevel,
   ReaderMode,
 } from '../types/library';
 
@@ -35,10 +38,15 @@ interface ReaderStudioProps {
   initialChapterIndex?: number;
   defaultWpm: number;
   defaultDynamicWpm?: boolean;
+  defaultSmartPauses?: boolean;
+  defaultFontSizeLevel?: FontSizeLevel;
   theme: AppTheme;
+  customTheme?: CustomThemeColors;
   onThemeChange: (theme: AppTheme) => void;
   onWpmChange: (wpm: number) => void;
   onDynamicWpmChange?: (enabled: boolean) => void;
+  onSmartPausesChange?: (enabled: boolean) => void;
+  onFontSizeLevelChange?: (level: FontSizeLevel) => void;
   onSaveProgress: (update: {
     bookId: string;
     currentChapterIndex: number;
@@ -175,6 +183,26 @@ const THEME_STYLES: Record<
     progressFill: 'bg-[#10B981]/75',
     primaryBtn: 'bg-[#10B981] text-[#042117] hover:bg-[#34D399]',
   },
+  custom: {
+    root: 'bg-[var(--app-bg)] text-[var(--app-text)]',
+    bar: 'bg-[var(--app-bg)]/95 border-[var(--app-border)]',
+    dock: 'bg-[var(--app-surface)]/95 border-[var(--app-border)] shadow-xl',
+    track: 'bg-[var(--app-surface-2)]',
+    activeSegment: 'bg-[var(--app-surface)] text-[var(--app-text)] shadow-xs',
+    muted: 'text-[var(--app-muted)]',
+    primary: 'text-[var(--app-text)]',
+    ghostHover: 'hover:bg-[var(--app-surface-2)]/70 active:bg-[var(--app-surface-2)]',
+    border: 'border-[var(--app-border)]',
+    reticleLine: 'border-[var(--app-border)]',
+    reticleTick: 'bg-[var(--app-orp)]',
+    highlightWord: 'bg-[var(--app-accent)] text-[var(--app-accent-fg)]',
+    activeSentenceWord: 'text-[var(--app-orp)] opacity-100',
+    orpColor: 'text-[var(--app-orp)]',
+    progressTrack: 'bg-[var(--app-surface-2)]',
+    progressFill: 'bg-[var(--app-accent)]',
+    primaryBtn:
+      'bg-[var(--app-accent)] text-[var(--app-accent-fg)] hover:bg-[var(--app-accent-hover)]',
+  },
 };
 
 export function ReaderStudio({
@@ -184,10 +212,15 @@ export function ReaderStudio({
   initialChapterIndex,
   defaultWpm,
   defaultDynamicWpm = false,
+  defaultSmartPauses = true,
+  defaultFontSizeLevel = 1,
   theme,
+  customTheme,
   onThemeChange,
   onWpmChange,
   onDynamicWpmChange,
+  onSmartPausesChange,
+  onFontSizeLevelChange,
   onSaveProgress,
   onLogSession,
   onClose,
@@ -209,11 +242,16 @@ export function ReaderStudio({
 
   const [mode, setMode] = useState<ReaderMode>(initialMode);
   const [wpm, setWpm] = useState<number>(Math.max(100, Math.min(900, defaultWpm || 320)));
-  const [smartPauses, setSmartPauses] = useState<boolean>(true);
+  const [smartPauses, setSmartPauses] = useState<boolean>(defaultSmartPauses);
   const [dynamicWpm, setDynamicWpm] = useState<boolean>(defaultDynamicWpm);
   const [showToc, setShowToc] = useState<boolean>(false);
-  const [fontSizeLevel, setFontSizeLevel] = useState<number>(1); // 0 = compact, 1 = standard, 2 = large
+  const [fontSizeLevel, setFontSizeLevel] = useState<FontSizeLevel>(defaultFontSizeLevel);
   const [pageChromeVisible, setPageChromeVisible] = useState<boolean>(true);
+
+  const readerHeaderRef = useRef<HTMLDivElement | null>(null);
+  const readerDockRef = useRef<HTMLDivElement | null>(null);
+  const isHeaderCongested = useCongestedView(readerHeaderRef, 560);
+  const isDockCongested = useCongestedView(readerDockRef, 520);
 
   const [wordIndex, setWordIndex] = useState<number>(startingWordIndex);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -875,20 +913,29 @@ export function ReaderStudio({
         className={`${topChromePositionClass} transition-opacity duration-200 ${chromeVisibilityClass}`}
       >
         <header className={`border-b backdrop-blur-md pt-safe px-safe ${styles.bar}`}>
-          <div className="h-14 px-3 sm:px-6 flex items-center justify-between gap-3 sm:gap-4">
+          <div
+            ref={readerHeaderRef}
+            className="h-14 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 min-w-0 max-w-full overflow-hidden"
+          >
           {/* Left: Back + Title (flex-1 min-w-0 ensures title always gets space and is never hidden) */}
-          <div className="flex-1 flex items-center gap-2 sm:gap-2.5 min-w-0">
+          <div className="flex-1 flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={handleCloseReader}
-              className={`inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${styles.ghostHover} ${styles.primary}`}
+              title="Back to Library"
+              aria-label="Back to Library"
+              className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isHeaderCongested ? 'w-8 px-0' : 'px-2.5'
+              } ${styles.ghostHover} ${styles.primary}`}
             >
-              <ArrowLeft className="w-4 h-4" />
-              <span className="hidden sm:inline">Library</span>
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              {!isHeaderCongested && <span>Library</span>}
             </button>
-            <span aria-hidden="true" className={`hidden sm:inline text-xs shrink-0 ${styles.muted}`}>
-              /
-            </span>
+            {!isHeaderCongested && (
+              <span aria-hidden="true" className={`text-xs shrink-0 ${styles.muted}`}>
+                /
+              </span>
+            )}
             <div className="min-w-0 flex-1">
               <h1 className={`text-sm font-medium truncate ${styles.primary}`}>
                 {book.title}
@@ -932,13 +979,21 @@ export function ReaderStudio({
           <div className="flex items-center gap-1 shrink-0">
             <ThemePicker
               theme={theme}
+              customTheme={customTheme}
               onChange={onThemeChange}
-              triggerClassName={`inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${styles.muted} ${styles.ghostHover}`}
+              compact={isHeaderCongested}
+              triggerClassName={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                isHeaderCongested ? 'w-8 px-0' : 'px-2.5'
+              } ${styles.muted} ${styles.ghostHover}`}
             />
 
             <button
               type="button"
-              onClick={() => setFontSizeLevel((prev) => (prev + 1) % 3)}
+              onClick={() => {
+                const next = ((fontSizeLevel + 1) % 3) as FontSizeLevel;
+                setFontSizeLevel(next);
+                onFontSizeLevelChange?.(next);
+              }}
               title="Cycle text size"
               aria-label="Cycle text size"
               className={`h-8 w-8 rounded-lg text-xs font-mono font-medium flex items-center justify-center transition-colors cursor-pointer ${styles.muted} ${styles.ghostHover}`}
@@ -950,10 +1005,14 @@ export function ReaderStudio({
               type="button"
               onClick={() => setShowToc((prev) => !prev)}
               aria-expanded={showToc}
-              className={`inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${styles.primary} ${styles.ghostHover}`}
+              title="Chapters"
+              aria-label="Toggle chapters"
+              className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                isHeaderCongested ? 'w-8 px-0' : 'px-2.5'
+              } ${styles.primary} ${styles.ghostHover}`}
             >
-              <List className="w-4 h-4" />
-              <span className="hidden sm:inline">Chapters</span>
+              <List className="w-4 h-4 shrink-0" />
+              {!isHeaderCongested && <span>Chapters</span>}
             </button>
           </div>
           </div>
@@ -1353,7 +1412,8 @@ export function ReaderStudio({
       >
         {mode !== 'page' ? (
           <div
-            className={`max-w-2xl mx-auto rounded-2xl border backdrop-blur-md px-4 sm:px-5 py-3.5 space-y-3 ${styles.dock}`}
+            ref={readerDockRef}
+            className={`max-w-2xl mx-auto rounded-2xl border backdrop-blur-md px-3.5 sm:px-5 py-3.5 space-y-3 overflow-hidden ${styles.dock}`}
           >
             {/* Part / Chapter Name Centered Just Above the Progress Line */}
             <div className="space-y-1.5">
@@ -1368,9 +1428,11 @@ export function ReaderStudio({
               </p>
 
               {/* Slim Scrubber Row with Word-Count Progress */}
-              <div className="flex items-center gap-3">
-                <span className={`text-[11px] font-mono tabular-nums whitespace-nowrap ${styles.muted}`}>
-                  {wordsReadCount.toLocaleString()} / {totalWords.toLocaleString()} words
+              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                <span className={`text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 ${styles.muted}`}>
+                  {isDockCongested
+                    ? `${progressPercent}%`
+                    : `${wordsReadCount.toLocaleString()} / ${totalWords.toLocaleString()} words`}
                 </span>
                 <input
                   type="range"
@@ -1386,18 +1448,18 @@ export function ReaderStudio({
                   onMouseUp={() => persistProgressNow(wordIndex, true)}
                   onTouchEnd={() => persistProgressNow(wordIndex, true)}
                   aria-label="Reading position in words"
-                  className="flex-1 h-1 accent-[#18181B] dark:accent-[#FAFAFA] cursor-pointer"
+                  className="flex-1 min-w-0 h-1 accent-[var(--app-accent)] cursor-pointer"
                 />
-                <span className={`text-[11px] font-mono tabular-nums whitespace-nowrap ${styles.muted}`}>
+                <span className={`text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 ${styles.muted}`}>
                   ~{remainingMinutes}m left
                 </span>
               </div>
             </div>
 
             {/* Clean Single-Row Transport + Unified WPM Control + Punctuation Pauses */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
               {/* Playback & Navigation Buttons */}
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -1430,17 +1492,21 @@ export function ReaderStudio({
                 <button
                   type="button"
                   onClick={() => setIsPlaying((prev) => !prev)}
-                  className={`inline-flex items-center justify-center gap-2 h-9 px-5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${styles.primaryBtn}`}
+                  title={isPlaying ? 'Pause' : wordIndex > 0 ? 'Resume' : 'Read'}
+                  aria-label={isPlaying ? 'Pause' : wordIndex > 0 ? 'Resume' : 'Read'}
+                  className={`inline-flex items-center justify-center gap-2 h-9 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    isDockCongested ? 'w-10 px-0' : 'px-5'
+                  } ${styles.primaryBtn}`}
                 >
                   {isPlaying ? (
                     <>
                       <Pause className="w-3.5 h-3.5" />
-                      Pause
+                      {!isDockCongested && <span>Pause</span>}
                     </>
                   ) : (
                     <>
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      {wordIndex > 0 ? 'Resume' : 'Read'}
+                      {!isDockCongested && <span>{wordIndex > 0 ? 'Resume' : 'Read'}</span>}
                     </>
                   )}
                 </button>
@@ -1461,8 +1527,8 @@ export function ReaderStudio({
               </div>
 
               {/* Single Unified WPM Control, Punctuation Pauses & Optional Dynamic Strict-WPM Toggle */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div className={`flex items-center gap-1 p-0.5 rounded-xl ${styles.track}`}>
+              <div className="flex items-center gap-1.5">
+                <div className={`flex items-center gap-0.5 p-0.5 rounded-xl ${styles.track}`}>
                   <button
                     type="button"
                     onClick={() => handleSpeedUpdate(wpm - 20)}
@@ -1471,7 +1537,7 @@ export function ReaderStudio({
                   >
                     <Minus className="w-3.5 h-3.5" />
                   </button>
-                  <span className="font-mono tabular-nums text-xs font-medium px-2 min-w-[74px] text-center whitespace-nowrap">
+                  <span className="font-mono tabular-nums text-xs font-medium px-1.5 min-w-[60px] text-center whitespace-nowrap">
                     {wpm} <span className={styles.muted}>wpm</span>
                   </span>
                   <button
@@ -1486,32 +1552,44 @@ export function ReaderStudio({
 
                 <button
                   type="button"
-                  onClick={() => setSmartPauses((prev) => !prev)}
+                  onClick={() => {
+                    setSmartPauses((prev) => {
+                      const next = !prev;
+                      onSmartPausesChange?.(next);
+                      return next;
+                    });
+                  }}
                   aria-pressed={smartPauses}
+                  aria-label="Toggle smart punctuation pauses"
                   title="Natural pauses at periods, commas, and paragraph breaks"
-                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-xl text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    isDockCongested ? 'w-8 px-0' : 'px-2.5'
+                  } ${
                     smartPauses
                       ? `${styles.activeSegment} border ${styles.border}`
                       : `${styles.muted} ${styles.ghostHover}`
                   }`}
                 >
-                  <Timer className="w-3.5 h-3.5" />
-                  Pauses
+                  <Timer className="w-3.5 h-3.5 shrink-0" />
+                  {!isDockCongested && <span>Pauses</span>}
                 </button>
 
                 <button
                   type="button"
                   onClick={handleToggleDynamicWpm}
                   aria-pressed={dynamicWpm}
+                  aria-label="Toggle dynamic strict WPM"
                   title={`Dynamic WPM: dynamically adjusts word speed so strictly ${wpm} words are read per minute including all pauses`}
-                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-xl text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    isDockCongested ? 'w-8 px-0' : 'px-2.5'
+                  } ${
                     dynamicWpm
                       ? `${styles.activeSegment} border ${styles.border}`
                       : `${styles.muted} ${styles.ghostHover}`
                   }`}
                 >
-                  <Gauge className="w-3.5 h-3.5" />
-                  Dynamic
+                  <Gauge className="w-3.5 h-3.5 shrink-0" />
+                  {!isDockCongested && <span>Dynamic</span>}
                 </button>
               </div>
             </div>

@@ -31,12 +31,33 @@
             forest: { dark: true, color: '#0D1512' }
           };
           var raw = localStorage.getItem('folio_local_prefs_v1');
-          var theme = raw ? JSON.parse(raw).theme : 'obsidian';
-          var cfg = valid[theme] ? theme : 'obsidian';
-          document.documentElement.setAttribute('data-theme', cfg);
-          document.documentElement.classList.toggle('dark', valid[cfg].dark);
+          var parsed = raw ? JSON.parse(raw) : null;
+          var theme = parsed && parsed.theme ? parsed.theme : 'obsidian';
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', valid[cfg].color);
+          if (theme === 'custom' && parsed && parsed.customTheme && parsed.customTheme.bg) {
+            var c = parsed.customTheme;
+            var root = document.documentElement;
+            root.setAttribute('data-theme', 'custom');
+            root.style.setProperty('--app-bg', c.bg);
+            if (c.surface) root.style.setProperty('--app-surface', c.surface);
+            if (c.surface2) root.style.setProperty('--app-surface-2', c.surface2);
+            if (c.border) root.style.setProperty('--app-border', c.border);
+            if (c.text) root.style.setProperty('--app-text', c.text);
+            if (c.muted) root.style.setProperty('--app-muted', c.muted);
+            if (c.accent) root.style.setProperty('--app-accent', c.accent);
+            if (c.orp) root.style.setProperty('--app-orp', c.orp);
+            var hex = c.bg.replace('#', '');
+            if (hex.length === 6) {
+              var lum = (0.2126 * parseInt(hex.slice(0, 2), 16) + 0.7152 * parseInt(hex.slice(2, 4), 16) + 0.0722 * parseInt(hex.slice(4, 6), 16)) / 255;
+              root.classList.toggle('dark', lum < 0.5);
+            }
+            if (meta) meta.setAttribute('content', c.bg);
+          } else {
+            var cfg = valid[theme] ? theme : 'obsidian';
+            document.documentElement.setAttribute('data-theme', cfg);
+            document.documentElement.classList.toggle('dark', valid[cfg].dark);
+            if (meta) meta.setAttribute('content', valid[cfg].color);
+          }
         } catch (e) {}
       })();
     </script>

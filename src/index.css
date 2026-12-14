@@ -18,6 +18,7 @@ html[data-theme="paper"] {
   --app-accent: #1D4ED8;
   --app-accent-hover: #1E40AF;
   --app-accent-soft: rgba(29, 78, 216, 0.12);
+  --app-accent-fg: #FFFFFF;
   --app-orp: #DC2626;
 }
 
@@ -31,6 +32,7 @@ html[data-theme="sepia"] {
   --app-accent: #9A5B13;
   --app-accent-hover: #7C470C;
   --app-accent-soft: rgba(154, 91, 19, 0.14);
+  --app-accent-fg: #FFFFFF;
   --app-orp: #B91C1C;
 }
 
@@ -44,6 +46,7 @@ html[data-theme="dark"] {
   --app-accent: #3B82F6;
   --app-accent-hover: #2563EB;
   --app-accent-soft: rgba(59, 130, 246, 0.18);
+  --app-accent-fg: #FFFFFF;
   --app-orp: #F87171;
 }
 
@@ -57,6 +60,7 @@ html[data-theme="obsidian"] {
   --app-accent: #8B5CF6;
   --app-accent-hover: #7C3AED;
   --app-accent-soft: rgba(139, 92, 246, 0.18);
+  --app-accent-fg: #FFFFFF;
   --app-orp: #EF4444;
 }
 
@@ -70,10 +74,17 @@ html[data-theme="forest"] {
   --app-accent: #10B981;
   --app-accent-hover: #059669;
   --app-accent-soft: rgba(16, 185, 129, 0.18);
+  --app-accent-fg: #042117;
   --app-orp: #F87171;
 }
 
 @layer base {
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;

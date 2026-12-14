@@ -1,12 +1,36 @@
-export type StorageType = 'device';
+export type StorageType = 'cloud' | 'device';
 export type BookStatus = 'unread' | 'reading' | 'completed';
 export type ReaderMode = 'rsvp' | 'sentence' | 'page';
-export type AppTheme = 'paper' | 'sepia' | 'dark' | 'obsidian' | 'forest';
+export type AppTheme = 'paper' | 'sepia' | 'dark' | 'obsidian' | 'forest' | 'custom';
 export type ReaderTheme = AppTheme;
-export type AppTab = 'library' | 'statistics' | 'reviews' | 'shared';
+export type AppTab = 'library' | 'statistics' | 'reviews' | 'shared' | 'settings';
+export type LibrarySortOption = 'recent' | 'title' | 'progress' | 'rating';
+export type FontSizeLevel = 0 | 1 | 2;
+
+export interface CustomThemeColors {
+  bg: string;
+  surface: string;
+  surface2: string;
+  border: string;
+  text: string;
+  muted: string;
+  accent: string;
+  orp: string;
+}
+
+export const DEFAULT_CUSTOM_THEME: CustomThemeColors = {
+  bg: '#0C0F14',
+  surface: '#151A23',
+  surface2: '#1F2633',
+  border: '#2B3445',
+  text: '#F1F5F9',
+  muted: '#94A3B8',
+  accent: '#F59E0B',
+  orp: '#FB7185',
+};
 
 export interface ThemeOption {
-  id: AppTheme;
+  id: Exclude<AppTheme, 'custom'>;
   label: string;
   isDark: boolean;
   swatchBg: string;
@@ -69,7 +93,8 @@ export function isValidTheme(value: unknown): value is AppTheme {
     value === 'sepia' ||
     value === 'dark' ||
     value === 'obsidian' ||
-    value === 'forest'
+    value === 'forest' ||
+    value === 'custom'
   );
 }
 
