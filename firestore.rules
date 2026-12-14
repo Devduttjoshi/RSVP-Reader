@@ -1,0 +1,339 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidDateKey(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // --- Validation Blueprints ---
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'dailyGoalMinutes', 'defaultWpm', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'dailyGoalMinutes', 'defaultWpm', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidString(data.displayName, 1, 80)
+        && (!('photoURL' in data) || isValidString(data.photoURL, 0, 500))
+        && data.dailyGoalMinutes is number && data.dailyGoalMinutes >= 1 && data.dailyGoalMinutes <= 600
+        && data.defaultWpm is number && data.defaultWpm >= 100 && data.defaultWpm <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserBook(data, userId, bookId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'author', 'genre', 'description', 'coverUrl',
+          'storageType', 'totalWords', 'totalChapters', 'currentChapterIndex',
+          'currentWordIndex', 'progressPercent', 'status', 'isFavorite',
+          'isShared', 'rating', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'author', 'genre', 'description', 'coverUrl',
+          'storageType', 'totalWords', 'totalChapters', 'currentChapterIndex',
+          'currentWordIndex', 'progressPercent', 'status', 'isFavorite',
+          'isShared', 'rating', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == bookId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidString(data.title, 1, 200)
+        && isValidString(data.author, 1, 120)
+        && isValidString(data.genre, 1, 60)
+        && isValidString(data.description, 0, 2000)
+        && isValidString(data.coverUrl, 0, 180000)
+        && data.storageType in ['cloud', 'device', 'curated']
+        && data.totalWords is number && data.totalWords >= 0 && data.totalWords <= 5000000
+        && data.totalChapters is number && data.totalChapters >= 1 && data.totalChapters <= 500
+        && data.currentChapterIndex is number && data.currentChapterIndex >= 0 && data.currentChapterIndex <= 500
+        && data.currentWordIndex is number && data.currentWordIndex >= 0 && data.currentWordIndex <= 5000000
+        && data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100
+        && data.status in ['unread', 'reading', 'completed']
+        && data.isFavorite is bool
+        && data.isShared is bool
+        && data.rating is number && data.rating >= 0 && data.rating <= 5
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBookChapter(data, userId, bookId, chapterId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'bookId', 'chapterIndex', 'title', 'content', 'wordCount', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'bookId', 'chapterIndex', 'title', 'content', 'wordCount', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == chapterId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.bookId)
+        && data.bookId == bookId
+        && data.chapterIndex is number && data.chapterIndex >= 0 && data.chapterIndex <= 500
+        && isValidString(data.title, 1, 200)
+        && isValidString(data.content, 1, 350000)
+        && data.wordCount is number && data.wordCount >= 0 && data.wordCount <= 100000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReadingSession(data, userId, sessionId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'bookId', 'bookTitle', 'genre', 'mode',
+          'wordsRead', 'durationSeconds', 'wpm', 'dateKey', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'bookId', 'bookTitle', 'genre', 'mode',
+          'wordsRead', 'durationSeconds', 'wpm', 'dateKey', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == sessionId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.bookId)
+        && isValidString(data.bookTitle, 1, 200)
+        && isValidString(data.genre, 1, 60)
+        && data.mode in ['rsvp', 'sentence', 'page']
+        && data.wordsRead is number && data.wordsRead >= 1 && data.wordsRead <= 500000
+        && data.durationSeconds is number && data.durationSeconds >= 1 && data.durationSeconds <= 86400
+        && data.wpm is number && data.wpm >= 30 && data.wpm <= 1500
+        && isValidDateKey(data.dateKey)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBookReview(data, reviewId) {
+      return data.keys().hasAll([
+          'id', 'authorId', 'authorName', 'bookId', 'bookTitle', 'bookAuthor',
+          'bookGenre', 'coverUrl', 'rating', 'headline', 'body', 'favoriteQuote',
+          'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'authorId', 'authorName', 'bookId', 'bookTitle', 'bookAuthor',
+          'bookGenre', 'coverUrl', 'rating', 'headline', 'body', 'favoriteQuote',
+          'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == reviewId
+        && isValidId(data.authorId)
+        && data.authorId == request.auth.uid
+        && isValidString(data.authorName, 1, 80)
+        && isValidId(data.bookId)
+        && isValidString(data.bookTitle, 1, 200)
+        && isValidString(data.bookAuthor, 1, 120)
+        && isValidString(data.bookGenre, 1, 60)
+        && isValidString(data.coverUrl, 0, 180000)
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && isValidString(data.headline, 1, 140)
+        && isValidString(data.body, 1, 3000)
+        && isValidString(data.favoriteQuote, 0, 600)
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedFavorite(data, shareId) {
+      return data.keys().hasAll([
+          'id', 'sharerId', 'sharerName', 'bookId', 'bookTitle', 'bookAuthor',
+          'bookGenre', 'coverUrl', 'note', 'rating', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sharerId', 'sharerName', 'bookId', 'bookTitle', 'bookAuthor',
+          'bookGenre', 'coverUrl', 'note', 'rating', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == shareId
+        && isValidId(data.sharerId)
+        && data.sharerId == request.auth.uid
+        && isValidString(data.sharerName, 1, 80)
+        && isValidId(data.bookId)
+        && isValidString(data.bookTitle, 1, 200)
+        && isValidString(data.bookAuthor, 1, 120)
+        && isValidString(data.bookGenre, 1, 60)
+        && isValidString(data.coverUrl, 0, 180000)
+        && isValidString(data.note, 1, 600)
+        && data.rating is number && data.rating >= 0 && data.rating <= 5
+        && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User Profiles (Private, Owner-Only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'dailyGoalMinutes', 'defaultWpm', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+
+      // 2. User Books (Personal Library)
+      match /books/{bookId} {
+        allow get: if isValidId(userId) && isValidId(bookId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(bookId)
+          && isOwner(userId)
+          && isValidUserBook(incoming(), userId, bookId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(bookId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && isValidUserBook(incoming(), userId, bookId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Reading Progress Sync
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentChapterIndex', 'currentWordIndex', 'progressPercent', 'status', 'updatedAt']) ||
+            // Action: Favorite / Share / Rating Toggle
+            incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'isShared', 'rating', 'updatedAt']) ||
+            // Action: Metadata or Storage Migration
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'genre', 'description', 'coverUrl', 'storageType', 'totalWords', 'totalChapters', 'updatedAt'])
+          );
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(bookId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        // 3. Cloud-Stored EPUB Chapters
+        match /chapters/{chapterId} {
+          allow get: if isValidId(userId) && isValidId(bookId) && isValidId(chapterId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow list: if isValidId(userId) && isValidId(bookId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(bookId)
+            && isValidId(chapterId)
+            && isOwner(userId)
+            && isValidBookChapter(incoming(), userId, bookId, chapterId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/books/$(bookId));
+          allow update: if false;
+          allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(bookId) && isValidId(chapterId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        }
+      }
+
+      // 4. Reading Sessions (Append-only Analytics)
+      match /sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidReadingSession(incoming(), userId, sessionId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(sessionId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    // 5. Book Reviews (Owner-editable, Public or Private Visibility)
+    match /reviews/{reviewId} {
+      allow get: if isSignedIn()
+        && isValidId(reviewId)
+        && (existing().isPublic == true || existing().authorId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().isPublic == true || existing().authorId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(reviewId)
+        && isValidBookReview(incoming(), reviewId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(reviewId)
+        && existing().authorId == request.auth.uid
+        && isValidBookReview(incoming(), reviewId)
+        && incoming().id == existing().id
+        && incoming().authorId == existing().authorId
+        && incoming().bookId == existing().bookId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'rating', 'headline', 'body', 'favoriteQuote', 'isPublic', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(reviewId) && existing().authorId == request.auth.uid;
+    }
+
+    // 6. Shared Favorites (Community Recommendations)
+    match /sharedFavorites/{shareId} {
+      allow get: if isSignedIn()
+        && isValidId(shareId)
+        && (existing().isPublic == true || existing().sharerId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().isPublic == true || existing().sharerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(shareId)
+        && isValidSharedFavorite(incoming(), shareId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(shareId)
+        && existing().sharerId == request.auth.uid
+        && isValidSharedFavorite(incoming(), shareId)
+        && incoming().id == existing().id
+        && incoming().sharerId == existing().sharerId
+        && incoming().bookId == existing().bookId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sharerName', 'note', 'rating', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(shareId) && existing().sharerId == request.auth.uid;
+    }
+  }
+}

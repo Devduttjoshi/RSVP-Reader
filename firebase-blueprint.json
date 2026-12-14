@@ -1,0 +1,553 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private reader profile and reading preferences scoped strictly to the owning user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name shown on authored reviews and shared favorites."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional profile avatar URL."
+        },
+        "dailyGoalMinutes": {
+          "type": "number",
+          "description": "Daily reading target in minutes (1 to 600)."
+        },
+        "defaultWpm": {
+          "type": "number",
+          "description": "Preferred speed reading pace in words per minute (100 to 1000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "dailyGoalMinutes",
+        "defaultWpm",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserBook": {
+      "title": "UserBook",
+      "description": "A book record in a user's personal library tracking metadata, progress, favorites, and storage location.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier matching the document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning reader."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Book title."
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Book author."
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Book genre or category."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Book synopsis or description."
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 180000,
+          "description": "Asset path or compressed JPEG thumbnail data URL for the book cover."
+        },
+        "storageType": {
+          "type": "string",
+          "enum": ["cloud", "device", "curated"],
+          "description": "Where the full chapter text is stored."
+        },
+        "totalWords": {
+          "type": "number",
+          "description": "Total word count across all chapters."
+        },
+        "totalChapters": {
+          "type": "number",
+          "description": "Total number of chapters."
+        },
+        "currentChapterIndex": {
+          "type": "number",
+          "description": "Zero-based index of current chapter."
+        },
+        "currentWordIndex": {
+          "type": "number",
+          "description": "Zero-based index of current word within the book."
+        },
+        "progressPercent": {
+          "type": "number",
+          "description": "Completion percentage from 0 to 100."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unread", "reading", "completed"],
+          "description": "Reading status."
+        },
+        "isFavorite": {
+          "type": "boolean",
+          "description": "Whether the book is starred as a favorite."
+        },
+        "isShared": {
+          "type": "boolean",
+          "description": "Whether this favorite has been published to the shared shelf."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Personal star rating from 0 (unrated) to 5."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when book was added."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when book was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "author",
+        "genre",
+        "description",
+        "coverUrl",
+        "storageType",
+        "totalWords",
+        "totalChapters",
+        "currentChapterIndex",
+        "currentWordIndex",
+        "progressPercent",
+        "status",
+        "isFavorite",
+        "isShared",
+        "rating",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BookChapter": {
+      "title": "BookChapter",
+      "description": "Cloud-stored parsed EPUB chapter text belonging to a user's cloud book.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Chapter document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owning reader UID."
+        },
+        "bookId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent book ID."
+        },
+        "chapterIndex": {
+          "type": "number",
+          "description": "Zero-based chapter sequence index."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Chapter title."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 350000,
+          "description": "Cleaned plain-text chapter paragraphs separated by double newlines."
+        },
+        "wordCount": {
+          "type": "number",
+          "description": "Word count for this chapter."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when chapter was uploaded."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "bookId",
+        "chapterIndex",
+        "title",
+        "content",
+        "wordCount",
+        "createdAt"
+      ]
+    },
+    "ReadingSession": {
+      "title": "ReadingSession",
+      "description": "Immutable reading session record capturing duration, words read, mode, and WPM for analytics.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique session ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reader UID."
+        },
+        "bookId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Book ID read during this session."
+        },
+        "bookTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Snapshot of book title."
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Snapshot of book genre."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["rsvp", "sentence", "page"],
+          "description": "Reader mode used during session."
+        },
+        "wordsRead": {
+          "type": "number",
+          "description": "Words completed during session."
+        },
+        "durationSeconds": {
+          "type": "number",
+          "description": "Elapsed active reading time in seconds."
+        },
+        "wpm": {
+          "type": "number",
+          "description": "Average words per minute achieved."
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Local YYYY-MM-DD date bucket for daily streak aggregation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when session was recorded."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "bookId",
+        "bookTitle",
+        "genre",
+        "mode",
+        "wordsRead",
+        "durationSeconds",
+        "wpm",
+        "dateKey",
+        "createdAt"
+      ]
+    },
+    "BookReview": {
+      "title": "BookReview",
+      "description": "Reader review for a book, visible to the author and optionally shared publicly.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Review document ID."
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the reader who wrote the review."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Public display name of the reviewer."
+        },
+        "bookId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Book identifier."
+        },
+        "bookTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Title of reviewed book."
+        },
+        "bookAuthor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Author of reviewed book."
+        },
+        "bookGenre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Genre of reviewed book."
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 180000,
+          "description": "Cover artwork path or thumbnail URL."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Star rating from 1 to 5."
+        },
+        "headline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Short review title."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000,
+          "description": "Detailed review text."
+        },
+        "favoriteQuote": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Optional favorite passage from the book."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether other signed-in readers can view this review."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when review was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when review was last edited."
+        }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "authorName",
+        "bookId",
+        "bookTitle",
+        "bookAuthor",
+        "bookGenre",
+        "coverUrl",
+        "rating",
+        "headline",
+        "body",
+        "favoriteQuote",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedFavorite": {
+      "title": "SharedFavorite",
+      "description": "A favorite book curated and shared by a reader to the community shelf.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Shared favorite document ID."
+        },
+        "sharerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the sharing reader."
+        },
+        "sharerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the sharer."
+        },
+        "bookId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Book ID."
+        },
+        "bookTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Title of shared favorite book."
+        },
+        "bookAuthor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Author of shared favorite book."
+        },
+        "bookGenre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Genre of shared favorite book."
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 180000,
+          "description": "Cover image path or thumbnail."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600,
+          "description": "Short personal recommendation note."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Star rating from 0 to 5."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Must be true for shared shelf visibility."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when shared."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated."
+        }
+      },
+      "required": [
+        "id",
+        "sharerId",
+        "sharerName",
+        "bookId",
+        "bookTitle",
+        "bookAuthor",
+        "bookGenre",
+        "coverUrl",
+        "note",
+        "rating",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user reading profile and goal configuration."
+    },
+    "/users/{userId}/books/{bookId}": {
+      "schema": { "$ref": "#/entities/UserBook" },
+      "description": "Personal library books and reading progress per user."
+    },
+    "/users/{userId}/books/{bookId}/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/BookChapter" },
+      "description": "Cloud-stored parsed EPUB chapters belonging to a user's cloud book."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ReadingSession" },
+      "description": "Logged reading sessions for personal reading statistics and streaks."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/BookReview" },
+      "description": "Book reviews readable by the author or by signed-in users when marked public."
+    },
+    "/sharedFavorites/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedFavorite" },
+      "description": "Shared favorite book recommendations visible to signed-in readers."
+    }
+  }
+}

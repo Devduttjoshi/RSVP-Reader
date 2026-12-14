@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en" data-theme="obsidian" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>RSVP Reader</title>
+    <meta name="description" content="100% offline-first personal EPUB library with RSVP one-word, sentence-guided, and paged speed reading, local backups, and custom reading themes." />
+    <meta property="og:title" content="RSVP Reader" />
+    <meta property="og:description" content="100% offline-first personal EPUB library with RSVP one-word, sentence-guided, and paged speed reading, local backups, and custom reading themes." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#050507" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="RSVP Reader" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var valid = {
+            paper: { dark: false, color: '#FAF8F4' },
+            sepia: { dark: false, color: '#F4ECD8' },
+            dark: { dark: true, color: '#0B1120' },
+            obsidian: { dark: true, color: '#050507' },
+            forest: { dark: true, color: '#0D1512' }
+          };
+          var raw = localStorage.getItem('folio_local_prefs_v1');
+          var theme = raw ? JSON.parse(raw).theme : 'obsidian';
+          var cfg = valid[theme] ? theme : 'obsidian';
+          document.documentElement.setAttribute('data-theme', cfg);
+          document.documentElement.classList.toggle('dark', valid[cfg].dark);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', valid[cfg].color);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[var(--app-bg)] text-[var(--app-text)] antialiased selection:bg-[var(--app-accent-soft)] selection:text-[var(--app-accent)] transition-colors duration-200">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
