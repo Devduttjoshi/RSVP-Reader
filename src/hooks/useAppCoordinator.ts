@@ -213,6 +213,7 @@ export function useAppCoordinator({
     openBookDetail,
     closeBookDetail,
     drawerChapters,
+    setDrawerChapters,
     loadingDrawerChapters,
 
     // Reader Presentation

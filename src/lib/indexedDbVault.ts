@@ -1,9 +1,19 @@
 import type { BookChapter } from '../types/library';
 
 const DB_NAME = 'folio_epub_vault';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_CHAPTERS = 'book_chapters';
 const STORE_FILES = 'epub_binaries';
+const STORE_FONTS = 'custom_fonts';
+
+export interface StoredCustomFont {
+  id: 'active';
+  name: string;
+  fileName: string;
+  sizeBytes: number;
+  uploadedAt: number;
+  buffer: ArrayBuffer;
+}
 
 interface StoredChapterPack {
   bookId: string;
@@ -30,6 +40,9 @@ function openVault(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_FILES)) {
         db.createObjectStore(STORE_FILES, { keyPath: 'bookId' });
+      }
+      if (!db.objectStoreNames.contains(STORE_FONTS)) {
+        db.createObjectStore(STORE_FONTS, { keyPath: 'id' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -277,6 +290,49 @@ export async function refreshDeviceVaultIntegrity(
     return { prunedEntries };
   } catch {
     return { prunedEntries };
+  } finally {
+    db?.close();
+  }
+}
+
+export async function saveCustomFontToVault(font: StoredCustomFont): Promise<void> {
+  const db = await openVault();
+  try {
+    const tx = db.transaction(STORE_FONTS, 'readwrite');
+    tx.objectStore(STORE_FONTS).put(font);
+    await awaitTransaction(tx, 'Failed to store custom font in device vault');
+  } finally {
+    db.close();
+  }
+}
+
+export async function loadCustomFontFromVault(): Promise<StoredCustomFont | null> {
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openVault();
+    if (!db.objectStoreNames.contains(STORE_FONTS)) return null;
+    const tx = db.transaction(STORE_FONTS, 'readonly');
+    const result = await new Promise<StoredCustomFont | undefined>((resolve, reject) => {
+      const req = tx.objectStore(STORE_FONTS).get('active');
+      req.onsuccess = () => resolve(req.result as StoredCustomFont | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    return result ?? null;
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+export async function deleteCustomFontFromVault(): Promise<void> {
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openVault();
+    if (!db.objectStoreNames.contains(STORE_FONTS)) return;
+    const tx = db.transaction(STORE_FONTS, 'readwrite');
+    tx.objectStore(STORE_FONTS).delete('active');
+    await awaitTransaction(tx, 'Failed to remove custom font from device vault');
   } finally {
     db?.close();
   }

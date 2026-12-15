@@ -1,10 +1,12 @@
-import { AlignLeft, Heart, Zap } from 'lucide-react';
+import { Heart, MoreHorizontal, Zap } from 'lucide-react';
+import { formatReadingDuration } from '../lib/chapterPaginator';
 import type { BookRecord, ReaderMode } from '../types/library';
 import { BookCoverArt } from './BookCoverArt';
 
 interface BookCardProps {
   book: BookRecord;
   defaultWpm?: number;
+  defaultReaderMode?: ReaderMode;
   onOpenDetail: (book: BookRecord) => void;
   onQuickRead: (book: BookRecord, mode: ReaderMode) => void;
   onToggleFavorite: (book: BookRecord) => void;
@@ -13,28 +15,30 @@ interface BookCardProps {
 export function BookCard({
   book,
   defaultWpm = 300,
+  defaultReaderMode = 'rsvp',
   onOpenDetail,
   onQuickRead,
   onToggleFavorite,
 }: BookCardProps) {
-  const estMinutes = Math.max(1, Math.round(book.totalWords / Math.max(150, defaultWpm)));
-
+  const isInProgress = book.progressPercent > 0 && book.status !== 'completed';
   const progressLabel =
     book.status === 'completed'
       ? 'Done'
       : book.progressPercent > 0
         ? `${book.progressPercent}%`
-        : `~${estMinutes}m`;
+        : formatReadingDuration(book.totalWords, defaultWpm);
+
+  const handleContinueReading = () => onQuickRead(book, defaultReaderMode);
 
   return (
     <article className="group flex flex-col min-w-0">
-      {/* Apple Books-Inspired Cover Frame */}
+      {/* Apple Books-Inspired Cover Frame — tapping defaults to Continue Reading */}
       <div className="relative rounded-xl overflow-hidden border border-[var(--app-border)] bg-[var(--app-surface)] shadow-sm transition-transform duration-200 ease-out group-hover:-translate-y-0.5">
         <button
           type="button"
-          onClick={() => onOpenDetail(book)}
+          onClick={handleContinueReading}
           className="ios-press block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] focus-visible:ring-inset cursor-pointer"
-          aria-label={`Open details for ${book.title} by ${book.author}`}
+          aria-label={`${isInProgress ? 'Continue reading' : 'Read'} ${book.title} by ${book.author}`}
         >
           <BookCoverArt title={book.title} author={book.author} coverUrl={book.coverUrl} />
         </button>
@@ -76,7 +80,7 @@ export function BookCard({
       <div className="pt-2.5 flex flex-col gap-0.5 min-w-0">
         <button
           type="button"
-          onClick={() => onOpenDetail(book)}
+          onClick={handleContinueReading}
           className="text-left font-serif text-[15px] font-semibold text-[var(--app-text)] leading-snug line-clamp-2 hover:text-[var(--app-accent)] transition-colors focus-visible:outline-none focus-visible:underline cursor-pointer"
         >
           {book.title}
@@ -93,24 +97,24 @@ export function BookCard({
         </div>
       </div>
 
-      {/* Tactile Quick Actions */}
+      {/* Tactile Quick Actions: Continue Reading + 3-dot Additional Info Menu */}
       <div className="mt-2.5 flex items-center gap-1.5">
         <button
           type="button"
-          onClick={() => onQuickRead(book, 'rsvp')}
-          className="ios-press flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[36px] text-xs font-medium text-[var(--app-text)] bg-[var(--app-surface)] border border-[var(--app-border)] hover:border-[var(--app-accent)] hover:text-[var(--app-accent)] rounded-xl whitespace-nowrap cursor-pointer"
+          onClick={handleContinueReading}
+          className="ios-press flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[36px] text-xs font-medium text-[var(--app-text)] bg-[var(--app-surface)] border border-[var(--app-border)] hover:border-[var(--app-accent)] hover:text-[var(--app-accent)] rounded-xl whitespace-nowrap cursor-pointer"
         >
           <Zap className="w-3.5 h-3.5 shrink-0" />
-          {book.progressPercent > 0 && book.status !== 'completed' ? 'Resume' : 'Read'}
+          <span className="truncate">{isInProgress ? 'Continue' : 'Read'}</span>
         </button>
         <button
           type="button"
-          onClick={() => onQuickRead(book, 'sentence')}
-          title="Sentence mode"
-          aria-label={`Read ${book.title} in sentence mode`}
-          className="ios-press inline-flex items-center justify-center px-2.5 py-2 min-h-[36px] min-w-[36px] text-xs text-[var(--app-muted)] bg-[var(--app-surface)] border border-[var(--app-border)] hover:border-[var(--app-accent)] hover:text-[var(--app-accent)] rounded-xl whitespace-nowrap cursor-pointer"
+          onClick={() => onOpenDetail(book)}
+          title="Book details"
+          aria-label={`Open additional info for ${book.title}`}
+          className="ios-press inline-flex items-center justify-center px-2.5 py-2 min-h-[36px] min-w-[36px] shrink-0 text-xs text-[var(--app-muted)] bg-[var(--app-surface)] border border-[var(--app-border)] hover:border-[var(--app-accent)] hover:text-[var(--app-accent)] rounded-xl whitespace-nowrap cursor-pointer"
         >
-          <AlignLeft className="w-3.5 h-3.5" />
+          <MoreHorizontal className="w-4 h-4" />
         </button>
       </div>
     </article>

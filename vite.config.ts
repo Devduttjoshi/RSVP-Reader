@@ -27,6 +27,25 @@ export default defineConfig(() => {
           }
         },
       },
+      // Keeps public/release.json and dist/release.json synchronized with src/release.json on build.
+      {
+        name: 'sync-release-manifest',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const srcRelease = path.resolve(__dirname, 'src/release.json');
+          const publicRelease = path.resolve(__dirname, 'public/release.json');
+          const distRelease = path.resolve(__dirname, 'dist/release.json');
+          if (!fs.existsSync(srcRelease)) return;
+          const content = fs.readFileSync(srcRelease, 'utf8');
+          if (fs.existsSync(path.dirname(publicRelease))) {
+            fs.writeFileSync(publicRelease, content, 'utf8');
+          }
+          if (fs.existsSync(path.dirname(distRelease))) {
+            fs.writeFileSync(distRelease, content, 'utf8');
+          }
+        },
+      },
       // Ensures /release.json is never cached by the dev server so update checks see live changes.
       {
         name: 'release-manifest-no-store',

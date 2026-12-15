@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowUpCircle,
@@ -12,16 +12,21 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  Trash2,
+  Upload,
   User as UserIcon,
 } from 'lucide-react';
 import type { LocalPrefs } from '../lib/localStore';
 import type { EvaluatedServerUpdate, ReleaseManifest } from '../lib/releaseManager';
-import type {
-  AppTheme,
-  CustomThemeColors,
-  FontSizeLevel,
-  LibrarySortOption,
-  ReaderMode,
+import {
+  READER_FONT_OPTIONS,
+  type AppTheme,
+  type CustomFontInfo,
+  type CustomThemeColors,
+  type FontSizeLevel,
+  type LibrarySortOption,
+  type ReaderFontFamily,
+  type ReaderMode,
 } from '../types/library';
 import { SegmentedControl } from './ios/SegmentedControl';
 import { ThemeBuilder } from './ThemeBuilder';
@@ -48,6 +53,10 @@ interface SettingsViewProps {
   onUpdateSmartPauses: (enabled: boolean) => void;
   onUpdateDefaultReaderMode: (mode: ReaderMode) => void;
   onUpdateDefaultFontSize: (level: FontSizeLevel) => void;
+  onUpdateDefaultFontFamily: (fontFamily: ReaderFontFamily) => void;
+  customFont: CustomFontInfo | null;
+  onUploadCustomFont: (file: File) => Promise<CustomFontInfo>;
+  onClearCustomFont: () => Promise<void>;
   onUpdateDailyGoal: (minutes: number) => Promise<void>;
   onUpdateDefaultLibrarySort: (sort: LibrarySortOption) => void;
   onUpdateAutoSync: (enabled: boolean) => void;
@@ -107,6 +116,10 @@ export function SettingsView({
   onUpdateSmartPauses,
   onUpdateDefaultReaderMode,
   onUpdateDefaultFontSize,
+  onUpdateDefaultFontFamily,
+  customFont,
+  onUploadCustomFont,
+  onClearCustomFont,
   onUpdateDailyGoal,
   onUpdateDefaultLibrarySort,
   onUpdateAutoSync,
@@ -124,6 +137,30 @@ export function SettingsView({
   onOpenUpdateSheet,
 }: SettingsViewProps) {
   const [confirmReset, setConfirmReset] = useState(false);
+  const [uploadingFont, setUploadingFont] = useState(false);
+  const [fontError, setFontError] = useState<string | null>(null);
+  const fontInputRef = useRef<HTMLInputElement | null>(null);
+
+  const fontSegmentOptions = useMemo(
+    () =>
+      customFont
+        ? ([...READER_FONT_OPTIONS, { id: 'custom', label: 'Custom' }] as const)
+        : READER_FONT_OPTIONS,
+    [customFont]
+  );
+
+  const handleFontFileChange = async (file: File | undefined) => {
+    if (!file) return;
+    setFontError(null);
+    setUploadingFont(true);
+    try {
+      await onUploadCustomFont(file);
+    } catch (err) {
+      setFontError(err instanceof Error ? err.message : 'Unable to load custom font file.');
+    } finally {
+      setUploadingFont(false);
+    }
+  };
 
   return (
     <div className="space-y-8 max-w-6xl mx-auto min-w-0">
@@ -220,6 +257,95 @@ export function SettingsView({
                     {presetWpm}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            {/* Default Font Type */}
+            <div className="py-3.5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <span className="block text-sm font-medium text-[var(--app-text)]">
+                    Default Font Type
+                  </span>
+                  <span className="block text-xs text-[var(--app-muted)]">
+                    Controls page layout and chapter pagination
+                  </span>
+                </div>
+                <SegmentedControl
+                  options={fontSegmentOptions}
+                  value={prefs.defaultFontFamily === 'custom' && !customFont ? 'serif' : prefs.defaultFontFamily}
+                  onChange={onUpdateDefaultFontFamily}
+                  layoutId="settings-font-family"
+                  ariaLabel="Default font type"
+                  size="sm"
+                />
+              </div>
+
+              {/* Custom Font (.ttf) Upload & Preview */}
+              <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] p-3 space-y-2.5">
+                <input
+                  ref={fontInputRef}
+                  type="file"
+                  accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    void handleFontFileChange(file);
+                  }}
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="block text-xs font-medium text-[var(--app-text)]">
+                      {customFont ? customFont.name : 'Custom Typography (.ttf)'}
+                    </span>
+                    <span className="block text-[11px] text-[var(--app-muted)] font-mono tabular-nums truncate">
+                      {customFont
+                        ? `${customFont.fileName} · ${formatBytes(customFont.sizeBytes)}`
+                        : 'Upload a .ttf, .otf, .woff, or .woff2 font file'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={uploadingFont}
+                      onClick={() => fontInputRef.current?.click()}
+                      className="ios-press inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-[var(--app-border)] bg-[var(--app-surface)] text-[var(--app-text)] hover:border-[var(--app-accent)] hover:text-[var(--app-accent)] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                    >
+                      {uploadingFont ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      {customFont ? 'Replace' : 'Upload .ttf'}
+                    </button>
+                    {customFont && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFontError(null);
+                          void onClearCustomFont();
+                        }}
+                        title="Remove custom font"
+                        aria-label="Remove custom font"
+                        className="ios-press inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[var(--app-border)] text-red-500 hover:bg-red-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {customFont && (
+                  <p className="font-custom text-sm leading-relaxed text-[var(--app-text)] pt-2 border-t border-[var(--app-border)]">
+                    The quick brown fox jumps over the lazy dog — 0123456789
+                  </p>
+                )}
+
+                {fontError && (
+                  <p className="text-xs text-red-500 leading-snug">{fontError}</p>
+                )}
               </div>
             </div>
 

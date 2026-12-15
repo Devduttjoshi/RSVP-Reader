@@ -18,16 +18,29 @@ import {
   Zap,
 } from 'lucide-react';
 import { computeDynamicWordDelayMs, tokenizeBookChapters } from '../lib/epubParser';
-import { getPageTypography, paginateChapterByViewport } from '../lib/chapterPaginator';
+import {
+  formatPageRange,
+  formatReadingDuration,
+  getEstimatedPageViewport,
+  getFontFamilyClass,
+  getFontFamilyLabel,
+  getFontSizeLabel,
+  getPageTypography,
+  measureTextWidthPx,
+  paginateBookChapters,
+} from '../lib/chapterPaginator';
 import { useCongestedView } from '../hooks/useCongestedView';
 import { ThemePicker } from './ThemePicker';
+import { TypographyPicker } from './TypographyPicker';
 import type {
   AppTheme,
   BookChapter,
   BookRecord,
   BookStatus,
+  CustomFontInfo,
   CustomThemeColors,
   FontSizeLevel,
+  ReaderFontFamily,
   ReaderMode,
 } from '../types/library';
 
@@ -40,6 +53,9 @@ interface ReaderStudioProps {
   defaultDynamicWpm?: boolean;
   defaultSmartPauses?: boolean;
   defaultFontSizeLevel?: FontSizeLevel;
+  defaultFontFamily?: ReaderFontFamily;
+  customFont?: CustomFontInfo | null;
+  customFontVersion?: number;
   theme: AppTheme;
   customTheme?: CustomThemeColors;
   onThemeChange: (theme: AppTheme) => void;
@@ -47,6 +63,9 @@ interface ReaderStudioProps {
   onDynamicWpmChange?: (enabled: boolean) => void;
   onSmartPausesChange?: (enabled: boolean) => void;
   onFontSizeLevelChange?: (level: FontSizeLevel) => void;
+  onFontFamilyChange?: (fontFamily: ReaderFontFamily) => void;
+  onUploadCustomFont?: (file: File) => Promise<CustomFontInfo>;
+  onClearCustomFont?: () => Promise<void>;
   onSaveProgress: (update: {
     bookId: string;
     currentChapterIndex: number;
@@ -214,6 +233,9 @@ export function ReaderStudio({
   defaultDynamicWpm = false,
   defaultSmartPauses = true,
   defaultFontSizeLevel = 1,
+  defaultFontFamily = 'serif',
+  customFont = null,
+  customFontVersion = 0,
   theme,
   customTheme,
   onThemeChange,
@@ -221,6 +243,9 @@ export function ReaderStudio({
   onDynamicWpmChange,
   onSmartPausesChange,
   onFontSizeLevelChange,
+  onFontFamilyChange,
+  onUploadCustomFont,
+  onClearCustomFont,
   onSaveProgress,
   onLogSession,
   onClose,
@@ -245,7 +270,9 @@ export function ReaderStudio({
   const [smartPauses, setSmartPauses] = useState<boolean>(defaultSmartPauses);
   const [dynamicWpm, setDynamicWpm] = useState<boolean>(defaultDynamicWpm);
   const [showToc, setShowToc] = useState<boolean>(false);
+  const [typographyMenuOpen, setTypographyMenuOpen] = useState<boolean>(false);
   const [fontSizeLevel, setFontSizeLevel] = useState<FontSizeLevel>(defaultFontSizeLevel);
+  const [fontFamily, setFontFamily] = useState<ReaderFontFamily>(defaultFontFamily);
   const [pageChromeVisible, setPageChromeVisible] = useState<boolean>(true);
 
   const readerHeaderRef = useRef<HTMLDivElement | null>(null);
@@ -264,14 +291,15 @@ export function ReaderStudio({
   const dynamicWordsElapsedRef = useRef<number>(0);
 
   const showChrome =
-    mode === 'page' ? pageChromeVisible || showToc : !isPlaying || showToc;
+    mode === 'page'
+      ? pageChromeVisible || showToc || typographyMenuOpen
+      : !isPlaying || showToc || typographyMenuOpen;
 
-  // Dynamic viewport dimensions for comfortable word-fitted chapter pagination
+  // Dynamic viewport dimensions for full-book word-fitted pagination across all modes
   const pageStageRef = useRef<HTMLDivElement | null>(null);
-  const [pageViewport, setPageViewport] = useState<{ width: number; height: number }>({
-    width: typeof window !== 'undefined' ? window.innerWidth : 900,
-    height: typeof window !== 'undefined' ? Math.max(320, window.innerHeight - 170) : 560,
-  });
+  const [pageViewport, setPageViewport] = useState<{ width: number; height: number }>(() =>
+    getEstimatedPageViewport()
+  );
 
   // Sentence-mode horizontal centering refs (keeps highlighted word dead-center with zero vertical shift)
   const sentenceRailRef = useRef<HTMLDivElement | null>(null);
@@ -307,25 +335,39 @@ export function ReaderStudio({
   }, [mode]);
 
   useEffect(() => {
-    if (mode !== 'page') return;
-    const el = pageStageRef.current;
-    if (!el) return;
+    if (mode === 'page') {
+      const el = pageStageRef.current;
+      if (!el) return;
 
-    const updateSize = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setPageViewport((prev) =>
-          Math.abs(prev.width - rect.width) > 4 || Math.abs(prev.height - rect.height) > 4
-            ? { width: Math.round(rect.width), height: Math.round(rect.height) }
-            : prev
-        );
-      }
+      const updateSize = () => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          setPageViewport((prev) =>
+            Math.abs(prev.width - rect.width) > 4 || Math.abs(prev.height - rect.height) > 4
+              ? { width: Math.round(rect.width), height: Math.round(rect.height) }
+              : prev
+          );
+        }
+      };
+
+      updateSize();
+      const observer = new ResizeObserver(updateSize);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+
+    const handleWindowResize = () => {
+      const next = getEstimatedPageViewport();
+      setPageViewport((prev) =>
+        Math.abs(prev.width - next.width) > 4 || Math.abs(prev.height - next.height) > 4
+          ? next
+          : prev
+      );
     };
 
-    updateSize();
-    const observer = new ResizeObserver(updateSize);
-    observer.observe(el);
-    return () => observer.disconnect();
+    handleWindowResize();
+    window.addEventListener('resize', handleWindowResize);
+    return () => window.removeEventListener('resize', handleWindowResize);
   }, [mode]);
 
   // Session telemetry refs (accurate without triggering re-renders)
@@ -364,25 +406,30 @@ export function ReaderStudio({
   const currentChapterLabel = currentChapter?.title || `Chapter ${currentChapterIndex + 1}`;
   const currentChapterStartWord = tokenized.chapterStartWordIndices[currentChapterIndex] ?? 0;
 
-  // Compute screen-fitted word pages only when Page mode is active (keeps RSVP/Sentence instant)
-  const chapterPages = useMemo(() => {
-    if (mode !== 'page' || !currentChapter) return [];
-    return paginateChapterByViewport({
-      chapterTitle: currentChapter.title,
-      chapterContent: currentChapter.content,
-      chapterStartWordIndex: currentChapterStartWord,
+  // Parse the entire loaded book into screen-fitted pages based on selected font type & font size,
+  // and build the book-wide chapter page index so page numbers stay accurate across all modes.
+  const paginatedBook = useMemo(() => {
+    void customFontVersion;
+    return paginateBookChapters({
+      chapters,
+      chapterStartWordIndices: tokenized.chapterStartWordIndices,
       containerWidth: pageViewport.width,
       containerHeight: pageViewport.height,
       fontSizeLevel,
+      fontFamily,
     });
   }, [
-    currentChapter,
-    currentChapterStartWord,
+    chapters,
+    customFontVersion,
+    fontFamily,
     fontSizeLevel,
-    mode,
     pageViewport.height,
     pageViewport.width,
+    tokenized.chapterStartWordIndices,
   ]);
+
+  const chapterPages = paginatedBook.pagesByChapter[currentChapterIndex] ?? [];
+  const currentChapterPageMeta = paginatedBook.chapterIndex[currentChapterIndex] ?? null;
 
   const currentPageIndex = useMemo(() => {
     if (chapterPages.length === 0) return 0;
@@ -395,14 +442,21 @@ export function ReaderStudio({
   }, [chapterPages, wordIndex]);
 
   const activePage = chapterPages[currentPageIndex] ?? null;
-  const pageTypo = useMemo(() => getPageTypography(fontSizeLevel), [fontSizeLevel]);
+  const currentBookPageNumber = (currentChapterPageMeta?.startPage ?? 1) + currentPageIndex;
+  const totalBookPages = Math.max(1, paginatedBook.totalPages);
+  const pageTypo = useMemo(
+    () => getPageTypography(fontSizeLevel, fontFamily),
+    [fontFamily, fontSizeLevel]
+  );
+  const readerFontClass = getFontFamilyClass(fontFamily);
 
   const wordsReadCount = totalWords > 0 ? Math.min(totalWords, wordIndex + 1) : 0;
   const progressPercent =
     totalWords > 0 ? Math.min(100, Math.round((wordsReadCount / totalWords) * 100)) : 0;
 
   const remainingWords = Math.max(0, totalWords - wordIndex - 1);
-  const remainingMinutes = Math.ceil(remainingWords / Math.max(100, wpm));
+  const remainingDurationLabel = formatReadingDuration(remainingWords, wpm);
+  const totalBookDurationLabel = formatReadingDuration(totalWords, wpm);
 
   const persistProgressNow = useCallback(
     (idx: number, force = false) => {
@@ -625,12 +679,10 @@ export function ReaderStudio({
   );
 
   const handleToggleDynamicWpm = useCallback(() => {
-    setDynamicWpm((prev) => {
-      const next = !prev;
-      onDynamicWpmChange?.(next);
-      return next;
-    });
-  }, [onDynamicWpmChange]);
+    const next = !dynamicWpm;
+    setDynamicWpm(next);
+    onDynamicWpmChange?.(next);
+  }, [dynamicWpm, onDynamicWpmChange]);
 
   const jumpToSentence = useCallback(
     (delta: number) => {
@@ -815,9 +867,10 @@ export function ReaderStudio({
     };
   }, [currentToken]);
 
-  // Adaptive RSVP geometry: anchors ORP ergonomically (~36% from left) and shifts center / scales
-  // cleanly on longer words so no character ever bleeds outside the canvas or shifts vertically.
+  // Adaptive RSVP geometry: anchors ORP ergonomically (~36% from left) and scales cleanly for the
+  // active font family so no character ever bleeds outside the canvas or shifts vertically.
   const rsvpLayout = useMemo(() => {
+    void customFontVersion;
     const railW = Math.max(220, rsvpRailWidth);
     const padX = railW < 480 ? 16 : 24;
     const usableW = Math.max(160, railW - padX * 2);
@@ -829,20 +882,24 @@ export function ReaderStudio({
           ? Math.min(68, Math.max(38, railW * 0.088))
           : Math.min(56, Math.max(32, railW * 0.072));
 
-    const leftLen = rsvpParts.left.length;
-    const rightLen = rsvpParts.right.length;
-    const totalChars = Math.max(1, leftLen + 1 + rightLen);
+    const safetyFactor = 1.06;
+    const rawLeftW = measureTextWidthPx(rsvpParts.left, baseFontPx, fontFamily, 500) * safetyFactor;
+    const rawPivotW = Math.max(
+      baseFontPx * 0.45,
+      measureTextWidthPx(rsvpParts.pivot || 'm', baseFontPx, fontFamily, 500) * safetyFactor
+    );
+    const rawRightW = measureTextWidthPx(rsvpParts.right, baseFontPx, fontFamily, 500) * safetyFactor;
+    const rawWordW = Math.max(rawPivotW, rawLeftW + rawPivotW + rawRightW);
 
-    // Conservative monospace advance ratio (IBM Plex Mono is ~0.60em; 0.625 guards fallback fonts)
-    const chRatio = 0.625;
-    const rawWordW = totalChars * baseFontPx * chRatio;
     const scale = rawWordW > usableW ? usableW / rawWordW : 1;
     const fontPx = Math.max(16, Math.floor(baseFontPx * scale * 10) / 10);
-    const charW = fontPx * chRatio;
+
+    const leftHalfW = (rawLeftW + rawPivotW * 0.5) * scale;
+    const rightHalfW = (rawRightW + rawPivotW * 0.5) * scale;
 
     const defaultAnchor = usableW * 0.36;
-    const minAnchor = (leftLen + 0.5) * charW;
-    const maxAnchor = usableW - (rightLen + 0.5) * charW;
+    const minAnchor = leftHalfW;
+    const maxAnchor = usableW - rightHalfW;
     const anchorX =
       minAnchor >= maxAnchor
         ? (minAnchor + maxAnchor) / 2
@@ -853,7 +910,15 @@ export function ReaderStudio({
       fontPx,
       railHeightPx: Math.round(baseFontPx * 1.45),
     };
-  }, [fontSizeLevel, rsvpParts.left.length, rsvpParts.right.length, rsvpRailWidth]);
+  }, [
+    customFontVersion,
+    fontFamily,
+    fontSizeLevel,
+    rsvpParts.left,
+    rsvpParts.pivot,
+    rsvpParts.right,
+    rsvpRailWidth,
+  ]);
 
   const sentenceFontSize =
     fontSizeLevel === 0
@@ -862,7 +927,7 @@ export function ReaderStudio({
         ? 'text-3xl sm:text-4xl'
         : 'text-2xl sm:text-3xl';
 
-  // Keep the highlighted word dead-center horizontally in Sentence mode on word or viewport changes
+  // Keep the highlighted word dead-center horizontally in Sentence mode on word, font, or viewport changes
   const activeSentenceIndex = currentSentence?.sentenceIndex ?? -1;
   useLayoutEffect(() => {
     if (mode !== 'sentence') return;
@@ -885,7 +950,7 @@ export function ReaderStudio({
     const observer = new ResizeObserver(() => updateCenter(false));
     observer.observe(rail);
     return () => observer.disconnect();
-  }, [activeSentenceIndex, fontSizeLevel, mode, wordIndex]);
+  }, [activeSentenceIndex, customFontVersion, fontFamily, fontSizeLevel, mode, wordIndex]);
 
   const chromeVisibilityClass = showChrome
     ? 'opacity-100 pointer-events-auto'
@@ -975,7 +1040,7 @@ export function ReaderStudio({
             ))}
           </div>
 
-          {/* Right: Quiet Single-Action Controls (Theme, Font Size, Chapters) */}
+          {/* Right: Quiet Single-Action Controls (Theme, Typography, Chapters) */}
           <div className="flex items-center gap-1 shrink-0">
             <ThemePicker
               theme={theme}
@@ -987,19 +1052,27 @@ export function ReaderStudio({
               } ${styles.muted} ${styles.ghostHover}`}
             />
 
-            <button
-              type="button"
-              onClick={() => {
-                const next = ((fontSizeLevel + 1) % 3) as FontSizeLevel;
+            <TypographyPicker
+              fontFamily={fontFamily}
+              fontSizeLevel={fontSizeLevel}
+              customFont={customFont}
+              onFontFamilyChange={(next) => {
+                setFontFamily(next);
+                onFontFamilyChange?.(next);
+              }}
+              onFontSizeLevelChange={(next) => {
                 setFontSizeLevel(next);
                 onFontSizeLevelChange?.(next);
               }}
-              title="Cycle text size"
-              aria-label="Cycle text size"
-              className={`h-8 w-8 rounded-lg text-xs font-mono font-medium flex items-center justify-center transition-colors cursor-pointer ${styles.muted} ${styles.ghostHover}`}
-            >
-              {fontSizeLevel === 0 ? 'A-' : fontSizeLevel === 2 ? 'A+' : 'A'}
-            </button>
+              onUploadCustomFont={onUploadCustomFont}
+              onClearCustomFont={onClearCustomFont}
+              onOpenChange={setTypographyMenuOpen}
+              summaryText={`${totalBookPages.toLocaleString()} pages · ${totalBookDurationLabel} at ${wpm} WPM`}
+              compact={isHeaderCongested}
+              triggerClassName={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                isHeaderCongested ? 'w-8 px-0' : 'px-2.5'
+              } ${styles.muted} ${styles.ghostHover}`}
+            />
 
             <button
               type="button"
@@ -1073,7 +1146,7 @@ export function ReaderStudio({
                     role="status"
                     aria-live="polite"
                   >
-                    <span className="font-serif text-xl sm:text-3xl font-bold underline underline-offset-4 decoration-2 leading-snug text-balance">
+                    <span className={`${readerFontClass} text-xl sm:text-3xl font-bold underline underline-offset-4 decoration-2 leading-snug text-balance`}>
                       {chapterAnnouncement.title}
                     </span>
                   </div>
@@ -1091,23 +1164,30 @@ export function ReaderStudio({
                       className={`pointer-events-none absolute bottom-0 -translate-x-1/2 w-[1.5px] h-3 ${styles.reticleTick}`}
                     />
 
-                    {/* Fixed-height word track keeps vertical baseline locked even if a long word scales down */}
+                    {/* Fixed-height word track keeps vertical baseline & pivot center locked for any font family */}
                     <div
                       className="relative w-full overflow-hidden"
                       style={{ height: `${rsvpLayout.railHeightPx}px` }}
                       aria-live="off"
                     >
                       <div
-                        className="rsvp-word absolute top-1/2 whitespace-nowrap font-medium leading-none"
+                        className={`rsvp-word ${readerFontClass} absolute top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-medium leading-none`}
                         style={{
                           left: `${rsvpLayout.tickLeftPx}px`,
                           fontSize: `${rsvpLayout.fontPx}px`,
-                          transform: `translate3d(${-(rsvpParts.left.length + 0.5)}ch, -50%, 0)`,
                         }}
                       >
-                        <span>{rsvpParts.left}</span>
+                        {rsvpParts.left && (
+                          <span className="absolute right-full top-0 whitespace-nowrap">
+                            {rsvpParts.left}
+                          </span>
+                        )}
                         <span className={styles.orpColor}>{rsvpParts.pivot}</span>
-                        <span>{rsvpParts.right}</span>
+                        {rsvpParts.right && (
+                          <span className="absolute left-full top-0 whitespace-nowrap">
+                            {rsvpParts.right}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </>
@@ -1124,7 +1204,7 @@ export function ReaderStudio({
                   onClick={(e) => e.stopPropagation()}
                   className="pointer-events-auto max-w-xl w-full max-h-full overflow-y-auto px-2 py-1 text-center"
                 >
-                  <p className={`font-serif text-sm sm:text-base leading-relaxed ${styles.muted}`}>
+                  <p className={`${readerFontClass} text-sm sm:text-base leading-relaxed ${styles.muted}`}>
                     {currentSentence.words.map((tok) => {
                       const isCurrent = tok.globalIndex === wordIndex;
                       return (
@@ -1170,7 +1250,7 @@ export function ReaderStudio({
                     e.stopPropagation();
                     setWordIndex(prevSentence.startWordGlobalIndex);
                   }}
-                  className={`pointer-events-auto max-w-2xl text-center font-serif text-sm sm:text-base leading-relaxed opacity-45 hover:opacity-80 transition-opacity cursor-pointer line-clamp-2 ${styles.primary}`}
+                  className={`pointer-events-auto max-w-2xl text-center ${readerFontClass} text-sm sm:text-base leading-relaxed opacity-45 hover:opacity-80 transition-opacity cursor-pointer line-clamp-2 ${styles.primary}`}
                 >
                   {prevSentence.text}
                 </p>
@@ -1186,7 +1266,7 @@ export function ReaderStudio({
                     role="status"
                     aria-live="polite"
                   >
-                    <span className="font-serif text-xl sm:text-3xl font-bold underline underline-offset-4 decoration-2 leading-snug text-balance">
+                    <span className={`${readerFontClass} text-xl sm:text-3xl font-bold underline underline-offset-4 decoration-2 leading-snug text-balance`}>
                       {chapterAnnouncement.title}
                     </span>
                   </div>
@@ -1213,7 +1293,7 @@ export function ReaderStudio({
                     >
                       {currentSentence ? (
                         <div
-                          className={`inline-flex items-baseline whitespace-nowrap font-serif font-normal leading-[1.4] will-change-transform ${
+                          className={`inline-flex items-baseline whitespace-nowrap ${readerFontClass} font-normal leading-[1.4] will-change-transform ${
                             sentenceOffset.animate ? 'transition-transform duration-150 ease-out' : ''
                           }`}
                           style={{ transform: `translate3d(${sentenceOffset.x}px, 0, 0)` }}
@@ -1263,7 +1343,7 @@ export function ReaderStudio({
                     e.stopPropagation();
                     setWordIndex(nextSentence.startWordGlobalIndex);
                   }}
-                  className={`pointer-events-auto max-w-2xl text-center font-serif text-sm sm:text-base leading-relaxed opacity-45 hover:opacity-80 transition-opacity cursor-pointer line-clamp-2 ${styles.primary}`}
+                  className={`pointer-events-auto max-w-2xl text-center ${readerFontClass} text-sm sm:text-base leading-relaxed opacity-45 hover:opacity-80 transition-opacity cursor-pointer line-clamp-2 ${styles.primary}`}
                 >
                   {nextSentence.text}
                 </p>
@@ -1332,15 +1412,18 @@ export function ReaderStudio({
                 <div className="mb-6 shrink-0">
                   <p className={`text-xs font-mono tabular-nums mb-1.5 ${styles.muted}`}>
                     Chapter {currentChapterIndex + 1} of {chapters.length}
+                    {currentChapterPageMeta
+                      ? ` · ${formatReadingDuration(currentChapterPageMeta.wordCount, wpm)}`
+                      : ''}
                   </p>
-                  <h2 className="font-serif text-xl sm:text-[26px] font-semibold leading-snug text-balance">
+                  <h2 className={`${readerFontClass} text-xl sm:text-[26px] font-semibold leading-snug text-balance`}>
                     {currentChapter?.title}
                   </h2>
                 </div>
               )}
 
               <div
-                className="font-serif flex-1 overflow-hidden"
+                className={`${readerFontClass} flex-1 overflow-hidden`}
                 style={{
                   fontSize: `${pageTypo.fontSizePx}px`,
                   lineHeight: `${pageTypo.lineHeightPx}px`,
@@ -1431,8 +1514,8 @@ export function ReaderStudio({
               <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                 <span className={`text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 ${styles.muted}`}>
                   {isDockCongested
-                    ? `${progressPercent}%`
-                    : `${wordsReadCount.toLocaleString()} / ${totalWords.toLocaleString()} words`}
+                    ? `p. ${currentBookPageNumber}/${totalBookPages}`
+                    : `p. ${currentBookPageNumber} / ${totalBookPages}`}
                 </span>
                 <input
                   type="range"
@@ -1451,7 +1534,7 @@ export function ReaderStudio({
                   className="flex-1 min-w-0 h-1 accent-[var(--app-accent)] cursor-pointer"
                 />
                 <span className={`text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 ${styles.muted}`}>
-                  ~{remainingMinutes}m left
+                  {remainingDurationLabel} left
                 </span>
               </div>
             </div>
@@ -1553,11 +1636,9 @@ export function ReaderStudio({
                 <button
                   type="button"
                   onClick={() => {
-                    setSmartPauses((prev) => {
-                      const next = !prev;
-                      onSmartPausesChange?.(next);
-                      return next;
-                    });
+                    const next = !smartPauses;
+                    setSmartPauses(next);
+                    onSmartPausesChange?.(next);
                   }}
                   aria-pressed={smartPauses}
                   aria-label="Toggle smart punctuation pauses"
@@ -1609,7 +1690,7 @@ export function ReaderStudio({
               </p>
               <div className="flex items-center gap-3">
                 <span className={`text-[11px] font-mono tabular-nums whitespace-nowrap ${styles.muted}`}>
-                  {wordsReadCount.toLocaleString()} / {totalWords.toLocaleString()} words
+                  {remainingDurationLabel} left
                 </span>
                 <input
                   type="range"
@@ -1624,10 +1705,10 @@ export function ReaderStudio({
                   onMouseUp={() => persistProgressNow(wordIndex, true)}
                   onTouchEnd={() => persistProgressNow(wordIndex, true)}
                   aria-label="Reading position in words"
-                  className="flex-1 h-1 accent-[#18181B] dark:accent-[#FAFAFA] cursor-pointer"
+                  className="flex-1 h-1 accent-[var(--app-accent)] cursor-pointer"
                 />
                 <span className={`text-[11px] font-mono tabular-nums whitespace-nowrap ${styles.muted}`}>
-                  Page {currentPageIndex + 1} / {Math.max(1, chapterPages.length)}
+                  Page {currentBookPageNumber} / {totalBookPages}
                 </span>
               </div>
             </div>
@@ -1646,40 +1727,66 @@ export function ReaderStudio({
             className={`w-80 max-w-full h-full border-l overflow-y-auto pt-safe pb-safe shadow-2xl ${styles.root} ${styles.border}`}
           >
             <div className="p-5">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="font-serif text-base font-semibold">Chapters</h2>
+            <div className="flex items-start justify-between gap-3 mb-4">
+              <div className="min-w-0">
+                <h2 className="font-serif text-base font-semibold">Chapters</h2>
+                <p className={`text-[11px] font-mono tabular-nums mt-0.5 ${styles.muted}`}>
+                  {totalBookPages.toLocaleString()} pages · {totalBookDurationLabel} @ {wpm} WPM
+                </p>
+                <p className={`text-[10px] font-mono tabular-nums ${styles.muted} opacity-80`}>
+                  {getFontFamilyLabel(fontFamily, customFont?.name)} · {getFontSizeLabel(fontSizeLevel)}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowToc(false)}
-                className={`text-xs font-medium px-2.5 py-1 rounded-md transition-colors cursor-pointer ${styles.muted} ${styles.ghostHover}`}
+                className={`text-xs font-medium px-2.5 py-1 rounded-md transition-colors shrink-0 cursor-pointer ${styles.muted} ${styles.ghostHover}`}
               >
                 Close
               </button>
             </div>
             <div className="space-y-1">
-              {chapters.map((ch, idx) => (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => jumpToChapter(idx)}
-                  className={`w-full text-left px-3 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
-                    idx === currentChapterIndex
-                      ? styles.primaryBtn
-                      : `${styles.ghostHover} ${styles.primary}`
-                  }`}
-                >
-                  <span className="line-clamp-2 font-medium">
-                    {String(idx + 1).padStart(2, '0')}. {ch.title}
-                  </span>
-                  <span
-                    className={`block text-[11px] font-mono tabular-nums mt-0.5 ${
-                      idx === currentChapterIndex ? 'opacity-75' : styles.muted
+              {chapters.map((ch, idx) => {
+                const pageMeta = paginatedBook.chapterIndex[idx];
+                const durationLabel = formatReadingDuration(
+                  pageMeta?.wordCount ?? ch.wordCount,
+                  wpm
+                );
+                const pageRangeLabel = pageMeta
+                  ? formatPageRange(pageMeta.startPage, pageMeta.endPage)
+                  : '';
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => jumpToChapter(idx)}
+                    className={`w-full text-left px-3 py-2.5 rounded-xl text-sm transition-colors flex items-start gap-2.5 cursor-pointer ${
+                      idx === currentChapterIndex
+                        ? styles.primaryBtn
+                        : `${styles.ghostHover} ${styles.primary}`
                     }`}
                   >
-                    {ch.wordCount.toLocaleString()} words
-                  </span>
-                </button>
-              ))}
+                    <span
+                      className={`font-mono tabular-nums text-xs pt-0.5 w-6 shrink-0 ${
+                        idx === currentChapterIndex ? 'opacity-80' : styles.muted
+                      }`}
+                    >
+                      {String(idx + 1).padStart(2, '0')}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <span className="line-clamp-2 font-medium leading-snug">{ch.title}</span>
+                      <span
+                        className={`flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums mt-0.5 ${
+                          idx === currentChapterIndex ? 'opacity-80' : styles.muted
+                        }`}
+                      >
+                        <span>{pageRangeLabel}</span>
+                        <span>{durationLabel}</span>
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
             </div>
           </aside>

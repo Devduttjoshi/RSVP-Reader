@@ -496,6 +496,88 @@ export async function deleteCloudBook(uid: string, bookId: string): Promise<void
   }
 }
 
+/**
+ * Replaces a cloud book's chapter documents (e.g. after re-indexing chapter names from EPUB TOC)
+ * while strictly adhering to firestore.rules (chapters are create/delete only; book metadata updates allowed keys).
+ */
+export async function replaceCloudBookChapters(
+  uid: string,
+  bookId: string,
+  chapters: BookChapter[],
+  totalWords: number
+): Promise<'cloud' | 'device'> {
+  const safeBookId = sanitizeId(bookId);
+  const chaptersPath = `users/${uid}/books/${safeBookId}/chapters`;
+  const uploadChapters = canStoreChaptersInCloud(chapters);
+  const storageType: 'cloud' | 'device' = uploadChapters ? 'cloud' : 'device';
+
+  // 1. Delete existing cloud chapter docs
+  try {
+    const chQuery = query(
+      collection(db, 'users', uid, 'books', safeBookId, 'chapters'),
+      where('ownerId', '==', uid),
+      limit(500)
+    );
+    const snap = await getDocs(chQuery);
+    if (!snap.empty) {
+      const BATCH_SIZE = 200;
+      for (let i = 0; i < snap.docs.length; i += BATCH_SIZE) {
+        const batch = writeBatch(db);
+        for (const d of snap.docs.slice(i, i + BATCH_SIZE)) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, chaptersPath);
+  }
+
+  // 2. Upload refreshed chapter docs if within cloud payload bounds
+  if (uploadChapters) {
+    try {
+      const BATCH_SIZE = 15;
+      for (let i = 0; i < chapters.length; i += BATCH_SIZE) {
+        const batch = writeBatch(db);
+        const slice = chapters.slice(i, i + BATCH_SIZE);
+        for (const ch of slice) {
+          const safeChId = sanitizeId(ch.id || `ch_${ch.chapterIndex}`);
+          const chRef = doc(db, 'users', uid, 'books', safeBookId, 'chapters', safeChId);
+          batch.set(chRef, {
+            id: safeChId,
+            ownerId: uid,
+            bookId: safeBookId,
+            chapterIndex: clampNum(ch.chapterIndex, 0, 500),
+            title:
+              clampString(ch.title, SCHEMA_LIMITS.TITLE_MAX) || `Chapter ${ch.chapterIndex + 1}`,
+            content: ch.content.slice(0, SCHEMA_LIMITS.CHAPTER_CONTENT_MAX),
+            wordCount: clampNum(ch.wordCount, 0, 100_000),
+            createdAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, chaptersPath);
+    }
+  }
+
+  // 3. Update parent book's totalChapters, totalWords, and storageType (matches rule allowedKeys)
+  const bookPath = `users/${uid}/books/${safeBookId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'books', safeBookId), {
+      storageType,
+      totalWords: clampNum(totalWords, 0, 5_000_000),
+      totalChapters: clampNum(chapters.length, 1, 500),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, bookPath);
+  }
+
+  return storageType;
+}
+
 export async function createCloudSession(uid: string, session: ReadingSession): Promise<void> {
   const safeSessionId = sanitizeId(session.id);
   const path = `users/${uid}/sessions/${safeSessionId}`;

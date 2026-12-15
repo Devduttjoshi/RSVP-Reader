@@ -6,6 +6,27 @@ export type ReaderTheme = AppTheme;
 export type AppTab = 'library' | 'statistics' | 'reviews' | 'shared' | 'settings';
 export type LibrarySortOption = 'recent' | 'title' | 'progress' | 'rating';
 export type FontSizeLevel = 0 | 1 | 2;
+export type ReaderFontFamily = 'serif' | 'sans' | 'mono' | 'custom';
+
+export interface CustomFontInfo {
+  name: string;
+  fileName: string;
+  sizeBytes: number;
+  uploadedAt: number;
+}
+
+export const READER_FONT_OPTIONS: ReadonlyArray<{
+  id: Exclude<ReaderFontFamily, 'custom'>;
+  label: string;
+}> = [
+  { id: 'serif', label: 'Serif' },
+  { id: 'sans', label: 'Sans' },
+  { id: 'mono', label: 'Mono' },
+];
+
+export function isValidFontFamily(value: unknown): value is ReaderFontFamily {
+  return value === 'serif' || value === 'sans' || value === 'mono' || value === 'custom';
+}
 
 export interface CustomThemeColors {
   bg: string;

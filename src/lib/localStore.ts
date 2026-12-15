@@ -1,5 +1,6 @@
 import {
   DEFAULT_CUSTOM_THEME,
+  isValidFontFamily,
   isValidTheme,
   type AppTheme,
   type BookChapter,
@@ -8,6 +9,7 @@ import {
   type CustomThemeColors,
   type FontSizeLevel,
   type LibrarySortOption,
+  type ReaderFontFamily,
   type ReaderMode,
   type ReadingSession,
   type SharedFavorite,
@@ -34,6 +36,7 @@ export interface LocalPrefs {
   smartPauses: boolean;
   defaultReaderMode: ReaderMode;
   defaultFontSizeLevel: FontSizeLevel;
+  defaultFontFamily: ReaderFontFamily;
   defaultLibrarySort: LibrarySortOption;
   autoSync: boolean;
   theme: AppTheme;
@@ -47,6 +50,7 @@ export const DEFAULT_LOCAL_PREFS: LocalPrefs = {
   smartPauses: true,
   defaultReaderMode: 'rsvp',
   defaultFontSizeLevel: 1,
+  defaultFontFamily: 'serif',
   defaultLibrarySort: 'recent',
   autoSync: true,
   theme: 'obsidian',
@@ -225,6 +229,9 @@ export function loadLocalPrefs(): LocalPrefs {
         parsed.defaultFontSizeLevel,
         DEFAULT_LOCAL_PREFS.defaultFontSizeLevel
       ),
+      defaultFontFamily: isValidFontFamily(parsed.defaultFontFamily)
+        ? parsed.defaultFontFamily
+        : DEFAULT_LOCAL_PREFS.defaultFontFamily,
       defaultLibrarySort: isValidSort(parsed.defaultLibrarySort)
         ? parsed.defaultLibrarySort
         : DEFAULT_LOCAL_PREFS.defaultLibrarySort,
@@ -576,6 +583,9 @@ export async function importLibraryBackup(
       parsed.prefs?.defaultFontSizeLevel,
       currentPrefs.defaultFontSizeLevel
     ),
+    defaultFontFamily: isValidFontFamily(parsed.prefs?.defaultFontFamily)
+      ? parsed.prefs.defaultFontFamily
+      : currentPrefs.defaultFontFamily,
     defaultLibrarySort: isValidSort(parsed.prefs?.defaultLibrarySort)
       ? parsed.prefs.defaultLibrarySort
       : currentPrefs.defaultLibrarySort,

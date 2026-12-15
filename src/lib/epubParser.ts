@@ -12,12 +12,72 @@ import {
   type TolerantArchive,
 } from './tolerantZip';
 
+interface TocEntry {
+  path: string; // Normalized archive path without fragment (case-preserved)
+  pathKey: string; // Lowercase normalized archive path for lookup
+  fragment: string; // Optional decoded fragment ID (without '#')
+  label: string; // Cleaned chapter title from TOC
+  parentLabel?: string; // Parent section/part label if nested
+  depth: number;
+  order: number;
+}
+
+interface RawExtractedChapter {
+  title: string;
+  usedFallbackTitle: boolean;
+  content: string;
+  wordCount: number;
+}
+
+const GENERIC_TITLES = new Set([
+  'unknown',
+  'untitled',
+  'untitled document',
+  'document',
+  'book',
+  'ebook',
+  'e-book',
+  'index',
+  'main',
+  'text',
+  'body',
+  'content',
+  'contents',
+  'table of contents',
+  'toc',
+  'page',
+  'section',
+  'xhtml',
+  'html',
+  'calibre',
+]);
+
+const FILENAME_LIKE_TITLE = /^(?:part|ch|chap|chapter|sec|section|text|split|index|page|file|calibre)[_\-\s]?\d*(?:\.(?:x?html?|xml))?$/i;
+const PURE_FILENAME_PATTERN = /\.(?:x?html?|xml|htm)$/i;
+const PURE_NUMBER_OR_ROMAN = /^(?:\d+|[IVXLCDM]+)\.?$/i;
+const CHAPTER_LABEL_ONLY =
+  /^(?:(?:chapter|chap\.?|ch\.?|part|book|section|act|scene|letter|canto|volume|vol\.?)\s*(?:\d+|[IVXLCDM]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)?|\d+|[IVXLCDM]+)\.?\s*[:—–-]?$/i;
+const FIRST_LINE_HEADING_PATTERN =
+  /^(?:(?:chapter|chap\.?|part|book|volume|act|scene|letter|canto|section)\s+[a-z0-9ivxlcdm.,:\-–—'’" ]{1,60}|prologue|epilogue|preface|foreword|introduction|afterword|postscript|appendix(?:\s+[a-z0-9ivxlcdm.: -]{1,40})?|acknowledgments?|acknowledgements?|dedication|interlude|notes|glossary|bibliography|[IVXLCDM]{1,7}\.?)$/i;
+
 function safeDecodePath(p: string): string {
   try {
     return decodeURIComponent(p);
   } catch {
     return p;
   }
+}
+
+function splitHrefAndFragment(href: string): { rawPath: string; fragment: string } {
+  const trimmed = href.trim();
+  const hashIdx = trimmed.indexOf('#');
+  const beforeHash = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+  const rawFragment = hashIdx === -1 ? '' : trimmed.slice(hashIdx + 1);
+  const rawPath = beforeHash.split('?')[0];
+  return {
+    rawPath,
+    fragment: safeDecodePath(rawFragment).trim(),
+  };
 }
 
 function resolveZipPath(baseDir: string, relativePath: string): string {
@@ -41,6 +101,59 @@ function getDirName(filePath: string): string {
   return idx === -1 ? '' : norm.slice(0, idx);
 }
 
+function normalizeText(text: string): string {
+  return text.replace(/[\u00A0\u200B\uFEFF]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function normalizeCompareKey(text: string): string {
+  return normalizeText(text)
+    .toLowerCase()
+    .replace(/['’"`.,:;!?—–\-()[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanChapterTitle(raw: string): string {
+  const cleaned = normalizeText(raw)
+    .replace(/^[\s•·|—–\-:]+/, '')
+    .replace(/[\s•·|]+$/, '')
+    .trim();
+  return cleaned.slice(0, SCHEMA_LIMITS.TITLE_MAX);
+}
+
+function isUsableTitleCandidate(candidate: string, bookTitle: string, allowBookTitle = false): boolean {
+  const cleaned = cleanChapterTitle(candidate);
+  if (!cleaned || cleaned.length > 160) return false;
+  const lower = cleaned.toLowerCase();
+  if (GENERIC_TITLES.has(lower)) return false;
+  if (PURE_FILENAME_PATTERN.test(cleaned)) return false;
+  if (FILENAME_LIKE_TITLE.test(cleaned) && /[_\-.]/.test(cleaned)) return false;
+  if (!allowBookTitle && bookTitle) {
+    const candKey = normalizeCompareKey(cleaned);
+    const bookKey = normalizeCompareKey(bookTitle);
+    if (candKey && bookKey && candKey === bookKey) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function formatTocLabel(entry: TocEntry): string {
+  const label = cleanChapterTitle(entry.label);
+  if (!label) return '';
+  if (
+    entry.parentLabel &&
+    PURE_NUMBER_OR_ROMAN.test(label) &&
+    entry.parentLabel.length <= 60
+  ) {
+    const parent = cleanChapterTitle(entry.parentLabel);
+    if (parent && normalizeCompareKey(parent) !== normalizeCompareKey(label)) {
+      return cleanChapterTitle(`${parent} — ${label}`);
+    }
+  }
+  return label;
+}
+
 function parseXmlResilient(rawXml: string): Document {
   const cleaned = rawXml.replace(/^\uFEFF/, '').trim();
   const parser = new DOMParser();
@@ -52,15 +165,30 @@ function parseXmlResilient(rawXml: string): Document {
   return parser.parseFromString(cleaned, 'text/html');
 }
 
-function getElementsByLocalName(doc: Document, localName: string): Element[] {
+function getLocalName(el: Element): string {
+  return (el.localName || el.nodeName.split(':').pop() || '').toLowerCase();
+}
+
+function getElementsByLocalName(root: Document | Element, localName: string): Element[] {
   const target = localName.toLowerCase();
-  const all = doc.getElementsByTagName('*');
+  const all = root.getElementsByTagName('*');
   const matches: Element[] = [];
   for (let i = 0; i < all.length; i++) {
     const el = all[i];
-    const local = (el.localName || el.nodeName.split(':').pop() || '').toLowerCase();
-    if (local === target) {
+    if (getLocalName(el) === target) {
       matches.push(el);
+    }
+  }
+  return matches;
+}
+
+function getDirectChildrenByLocalName(parent: Element, localName: string): Element[] {
+  const target = localName.toLowerCase();
+  const matches: Element[] = [];
+  for (let i = 0; i < parent.children.length; i++) {
+    const child = parent.children[i];
+    if (getLocalName(child) === target) {
+      matches.push(child);
     }
   }
   return matches;
@@ -70,13 +198,611 @@ function getFirstTextByLocalName(doc: Document, localNames: string[]): string {
   const all = doc.getElementsByTagName('*');
   for (let i = 0; i < all.length; i++) {
     const el = all[i];
-    const local = (el.localName || el.nodeName.split(':').pop() || '').toLowerCase();
-    if (localNames.includes(local)) {
-      const text = (el.textContent || '').trim();
+    if (localNames.includes(getLocalName(el))) {
+      const text = normalizeText(el.textContent || '');
       if (text) return text;
     }
   }
   return '';
+}
+
+function getAttributeIgnoreNamespace(el: Element, attrLocalName: string): string {
+  const target = attrLocalName.toLowerCase();
+  for (let i = 0; i < el.attributes.length; i++) {
+    const attr = el.attributes[i];
+    const local = (attr.localName || attr.name.split(':').pop() || '').toLowerCase();
+    if (local === target) {
+      return attr.value;
+    }
+  }
+  return '';
+}
+
+/**
+ * Extracts Table of Contents entries from an EPUB 3 Navigation Document (`nav.xhtml`).
+ * Follows the W3C EPUB 3 spec: locates `<nav epub:type="toc">` (or `role="doc-toc"`)
+ * and resolves every `<a href>` relative to the nav document's directory.
+ */
+function parseEpub3NavToc(navRaw: string, navFilePath: string): TocEntry[] {
+  const parser = new DOMParser();
+  const cleaned = navRaw.replace(/^\uFEFF/, '');
+  let doc = parser.parseFromString(cleaned, 'application/xhtml+xml');
+  if (doc.getElementsByTagName('parsererror').length > 0) {
+    doc = parser.parseFromString(cleaned, 'text/html');
+  }
+
+  const navDir = getDirName(navFilePath);
+  const navEls = getElementsByLocalName(doc, 'nav');
+
+  // Prefer <nav epub:type="toc"> or <nav role="doc-toc">
+  let tocNav =
+    navEls.find((nav) => {
+      const epubType = getAttributeIgnoreNamespace(nav, 'type').toLowerCase();
+      const role = (nav.getAttribute('role') || '').toLowerCase();
+      return /\btoc\b/.test(epubType) || role === 'doc-toc';
+    }) ||
+    navEls.find((nav) => getElementsByLocalName(nav, 'ol').length > 0) ||
+    null;
+
+  if (!tocNav) return [];
+
+  const entries: TocEntry[] = [];
+  let order = 0;
+
+  const walkList = (listEl: Element, depth: number, parentLabel?: string) => {
+    const listItems = getDirectChildrenByLocalName(listEl, 'li');
+    for (const li of listItems) {
+      const directAnchor = getDirectChildrenByLocalName(li, 'a')[0];
+      const directSpan = getDirectChildrenByLocalName(li, 'span')[0];
+      let currentLabel = parentLabel;
+
+      if (directAnchor) {
+        const href = directAnchor.getAttribute('href') || '';
+        const label = cleanChapterTitle(directAnchor.textContent || '');
+        if (href && label) {
+          const { rawPath, fragment } = splitHrefAndFragment(href);
+          const resolvedPath = rawPath
+            ? resolveZipPath(navDir, rawPath)
+            : normalizeArchivePath(navFilePath);
+          if (resolvedPath) {
+            entries.push({
+              path: resolvedPath,
+              pathKey: resolvedPath.toLowerCase(),
+              fragment,
+              label,
+              parentLabel,
+              depth,
+              order: order++,
+            });
+            currentLabel = label;
+          }
+        }
+      } else if (directSpan) {
+        const spanText = cleanChapterTitle(directSpan.textContent || '');
+        if (spanText) currentLabel = spanText;
+      } else {
+        // Handle nested inline wrappers like <li><p><a href="...">Title</a></p></li>
+        const nestedAnchor = getElementsByLocalName(li, 'a').find((a) => {
+          let cur: Element | null = a.parentElement;
+          while (cur && cur !== li) {
+            if (getLocalName(cur) === 'ol' || getLocalName(cur) === 'ul') return false;
+            cur = cur.parentElement;
+          }
+          return true;
+        });
+        if (nestedAnchor) {
+          const href = nestedAnchor.getAttribute('href') || '';
+          const label = cleanChapterTitle(nestedAnchor.textContent || '');
+          if (href && label) {
+            const { rawPath, fragment } = splitHrefAndFragment(href);
+            const resolvedPath = rawPath
+              ? resolveZipPath(navDir, rawPath)
+              : normalizeArchivePath(navFilePath);
+            if (resolvedPath) {
+              entries.push({
+                path: resolvedPath,
+                pathKey: resolvedPath.toLowerCase(),
+                fragment,
+                label,
+                parentLabel,
+                depth,
+                order: order++,
+              });
+              currentLabel = label;
+            }
+          }
+        }
+      }
+
+      const childLists = [
+        ...getDirectChildrenByLocalName(li, 'ol'),
+        ...getDirectChildrenByLocalName(li, 'ul'),
+      ];
+      for (const childList of childLists) {
+        walkList(childList, depth + 1, currentLabel);
+      }
+    }
+  };
+
+  const rootLists = [
+    ...getDirectChildrenByLocalName(tocNav, 'ol'),
+    ...getDirectChildrenByLocalName(tocNav, 'ul'),
+  ];
+  if (rootLists.length > 0) {
+    for (const ol of rootLists) {
+      walkList(ol, 0, undefined);
+    }
+  } else {
+    const firstOl = getElementsByLocalName(tocNav, 'ol')[0];
+    if (firstOl) walkList(firstOl, 0, undefined);
+  }
+
+  return entries;
+}
+
+/**
+ * Extracts Table of Contents entries from an EPUB 2 NCX file (`toc.ncx`).
+ * Recursively traverses `<navMap><navPoint>` and resolves `<content src>` relative to the NCX file.
+ */
+function parseEpub2NcxToc(ncxRaw: string, ncxFilePath: string): TocEntry[] {
+  const doc = parseXmlResilient(ncxRaw);
+  const ncxDir = getDirName(ncxFilePath);
+  const navMap = getElementsByLocalName(doc, 'navmap')[0];
+  if (!navMap) return [];
+
+  const entries: TocEntry[] = [];
+  let order = 0;
+
+  const walkNavPoints = (container: Element, depth: number, parentLabel?: string) => {
+    const navPoints = getDirectChildrenByLocalName(container, 'navpoint');
+    for (const np of navPoints) {
+      const navLabel = getDirectChildrenByLocalName(np, 'navlabel')[0];
+      const textEl = navLabel ? getElementsByLocalName(navLabel, 'text')[0] : null;
+      const contentEl = getDirectChildrenByLocalName(np, 'content')[0];
+
+      const label = cleanChapterTitle(textEl?.textContent || '');
+      const src = contentEl?.getAttribute('src') || '';
+      let nextParent = parentLabel;
+
+      if (label && src) {
+        const { rawPath, fragment } = splitHrefAndFragment(src);
+        const resolvedPath = resolveZipPath(ncxDir, rawPath);
+        if (resolvedPath) {
+          entries.push({
+            path: resolvedPath,
+            pathKey: resolvedPath.toLowerCase(),
+            fragment,
+            label,
+            parentLabel,
+            depth,
+            order: order++,
+          });
+          nextParent = label;
+        }
+      } else if (label) {
+        nextParent = label;
+      }
+
+      walkNavPoints(np, depth + 1, nextParent);
+    }
+  };
+
+  walkNavPoints(navMap, 0, undefined);
+  return entries;
+}
+
+/**
+ * Extracts secondary landmark titles from OPF `<guide><reference ... />` (EPUB 2).
+ */
+function parseOpfGuideTitles(opfDoc: Document, opfDir: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const refEls = getElementsByLocalName(opfDoc, 'reference');
+  for (const ref of refEls) {
+    const href = ref.getAttribute('href') || '';
+    const title = cleanChapterTitle(ref.getAttribute('title') || '');
+    if (!href || !title) continue;
+    const { rawPath } = splitHrefAndFragment(href);
+    const resolved = resolveZipPath(opfDir, rawPath).toLowerCase();
+    if (resolved && !map.has(resolved)) {
+      map.set(resolved, title);
+    }
+  }
+  return map;
+}
+
+/**
+ * Combines a short chapter number/label heading (e.g. "Chapter 1" or "I") with an
+ * immediately following subtitle/heading (e.g. "Loomings") when an EPUB splits them across elements.
+ */
+function combineHeadingPair(first: string, second: string | null): string {
+  const a = cleanChapterTitle(first);
+  if (!second) return a;
+  const b = cleanChapterTitle(second);
+  if (!b || b.length > 95) return a;
+  if (normalizeCompareKey(a) === normalizeCompareKey(b)) return a;
+  // Don't combine if the second block looks like a full narrative sentence
+  if (/[.!?]["'”’)]*$/.test(b) && b.split(/\s+/).length > 8) return a;
+
+  if (CHAPTER_LABEL_ONLY.test(a)) {
+    const strippedA = a.replace(/[:—–\-.\s]+$/, '');
+    return cleanChapterTitle(`${strippedA}: ${b}`);
+  }
+  return a;
+}
+
+/**
+ * Inspects an HTML document or chapter fragment BEFORE stripping `<header>` so EPUB 3
+ * `<header><h1>Chapter 1</h1><p class="subtitle">...</p></header>` structures are preserved,
+ * and evaluates semantic headings in strict priority order rather than DOM order (preventing
+ * `<head><title>` from shadowing `<body><h1>`).
+ */
+function extractHeadingFromContainer(
+  container: ParentNode,
+  docTitle: string,
+  bookTitle: string
+): { title: string | null; consumedHeadingTexts: Set<string> } {
+  const consumedHeadingTexts = new Set<string>();
+
+  const tryElement = (el: Element | null, nextCandidate?: Element | null): string | null => {
+    if (!el) return null;
+    const primaryText = cleanChapterTitle(el.textContent || '');
+    if (!isUsableTitleCandidate(primaryText, bookTitle)) return null;
+
+    let combined = primaryText;
+    if (nextCandidate && CHAPTER_LABEL_ONLY.test(primaryText)) {
+      const secondaryText = cleanChapterTitle(nextCandidate.textContent || '');
+      if (isUsableTitleCandidate(secondaryText, bookTitle)) {
+        const merged = combineHeadingPair(primaryText, secondaryText);
+        if (merged !== primaryText) {
+          combined = merged;
+          consumedHeadingTexts.add(normalizeCompareKey(secondaryText));
+        }
+      }
+    }
+    consumedHeadingTexts.add(normalizeCompareKey(primaryText));
+    return combined;
+  };
+
+  // Priority 1: Explicit EPUB 3 semantic chapter/section title attributes
+  const semanticCandidates = Array.from(
+    container.querySelectorAll('[role="doc-title"], [epub\\:type~="title"], [epub\\:type~="fulltitle"]')
+  );
+  for (const el of semanticCandidates) {
+    const nextEl = el.nextElementSibling;
+    const found = tryElement(el, nextEl);
+    if (found) return { title: found, consumedHeadingTexts };
+  }
+
+  // Priority 2: Body heading hierarchy (h1 -> h2 -> h3) — includes headings inside <header>
+  for (const tag of ['h1', 'h2', 'h3'] as const) {
+    const headings = Array.from(container.querySelectorAll(tag));
+    for (const h of headings) {
+      // Skip headings inside <nav> (embedded mini-TOCs)
+      if (h.closest('nav')) continue;
+      const nextEl = h.nextElementSibling;
+      const nextIsSubtitle =
+        nextEl &&
+        (nextEl.matches('h2, h3, h4, p, div, span') &&
+          !nextEl.closest('nav') &&
+          (nextEl.matches('h2, h3, h4') ||
+            /sub|title|head|chap|name/i.test(nextEl.className || '') ||
+            CHAPTER_LABEL_ONLY.test(cleanChapterTitle(h.textContent || ''))));
+      const found = tryElement(h, nextIsSubtitle ? nextEl : null);
+      if (found) return { title: found, consumedHeadingTexts };
+    }
+  }
+
+  // Priority 3: Common publisher/Calibre/InDesign/Vellum CSS classes on early blocks
+  const styledTitleSelectors = [
+    '[class*="chapter-title"]',
+    '[class*="chaptertitle"]',
+    '[class*="chaptitle"]',
+    '[class*="chap-title"]',
+    '[class*="chapter_title"]',
+    '[class*="chap_title"]',
+    '[class*="chapter-heading"]',
+    '[class*="chapter-name"]',
+    '[class*="chapter-number"]',
+    '[class*="chapnum"]',
+    'p.chapter',
+    'p.ct',
+    'p.cn',
+    'p.h1',
+    'p.title',
+    'div.chapter-title',
+    'div.title',
+  ].join(', ');
+
+  const styledMatches = Array.from(container.querySelectorAll(styledTitleSelectors)).slice(0, 6);
+  for (const el of styledMatches) {
+    if (el.closest('nav')) continue;
+    const found = tryElement(el, el.nextElementSibling);
+    if (found) return { title: found, consumedHeadingTexts };
+  }
+
+  // Priority 4: Meaningful <head><title> ONLY if it isn't generic or identical to the book title
+  if (docTitle && isUsableTitleCandidate(docTitle, bookTitle)) {
+    return { title: cleanChapterTitle(docTitle), consumedHeadingTexts };
+  }
+
+  return { title: null, consumedHeadingTexts };
+}
+
+function extractParagraphsFromContainer(
+  container: Element,
+  resolvedTitle: string,
+  consumedHeadingTexts: Set<string>
+): string[] {
+  const clone = container.cloneNode(true) as Element;
+  clone.querySelectorAll('script, style, noscript, nav, svg, footer').forEach((n) => n.remove());
+
+  const titleKey = normalizeCompareKey(resolvedTitle);
+  const blockEls = Array.from(clone.querySelectorAll('p, blockquote, h1, h2, h3, h4, li, div'));
+  // Only keep leaf-level text blocks (avoid duplicating parent <div> and child <p>)
+  const leafBlocks = blockEls.filter((el) => {
+    if (el.tagName.toLowerCase() !== 'div') return true;
+    return !el.querySelector('p, blockquote, h1, h2, h3, h4, li, div');
+  });
+
+  const paragraphs: string[] = [];
+
+  if (leafBlocks.length > 0) {
+    for (const el of leafBlocks) {
+      const text = normalizeText(el.textContent || '');
+      if (text.length < 2) continue;
+
+      const textKey = normalizeCompareKey(text);
+      // Avoid repeating the chapter heading/number at the very start of the body
+      if (paragraphs.length === 0) {
+        const isHeadingTag = el.matches('h1, h2, h3, h4') || Boolean(el.closest('header'));
+        if (
+          textKey === titleKey ||
+          (isHeadingTag && consumedHeadingTexts.has(textKey)) ||
+          (consumedHeadingTexts.size > 0 && consumedHeadingTexts.has(textKey))
+        ) {
+          continue;
+        }
+      }
+      paragraphs.push(text);
+    }
+  } else {
+    const bodyText = (clone.textContent || '').replace(/\r\n/g, '\n');
+    bodyText
+      .split(/\n{2,}/)
+      .map((s) => normalizeText(s))
+      .filter((s) => s.length >= 2)
+      .forEach((p) => paragraphs.push(p));
+  }
+
+  return paragraphs;
+}
+
+function inferTitleFromFirstParagraph(
+  paragraphs: string[],
+  bookTitle: string
+): { title: string | null; strippedParagraphs: string[] } {
+  if (paragraphs.length === 0) return { title: null, strippedParagraphs: paragraphs };
+  const first = paragraphs[0];
+  if (
+    first.length <= 85 &&
+    FIRST_LINE_HEADING_PATTERN.test(first) &&
+    isUsableTitleCandidate(first, bookTitle)
+  ) {
+    // Check if the second line is a short subtitle paired with a "Chapter N" first line
+    if (
+      paragraphs.length > 1 &&
+      CHAPTER_LABEL_ONLY.test(first) &&
+      paragraphs[1].length <= 85 &&
+      !/[.!?]["'”’)]*$/.test(paragraphs[1]) &&
+      isUsableTitleCandidate(paragraphs[1], bookTitle)
+    ) {
+      const combined = combineHeadingPair(first, paragraphs[1]);
+      return {
+        title: combined,
+        strippedParagraphs: paragraphs.length > 2 ? paragraphs.slice(2) : paragraphs,
+      };
+    }
+    return {
+      title: cleanChapterTitle(first),
+      strippedParagraphs: paragraphs.length > 1 ? paragraphs.slice(1) : paragraphs,
+    };
+  }
+  return { title: null, strippedParagraphs: paragraphs };
+}
+
+function resolveAnchorElement(doc: Document, fragment: string): Element | null {
+  if (!fragment) return null;
+  const byId = doc.getElementById(fragment);
+  if (byId) return byId;
+  // Fallback for EPUB 2 <a name="ch1"> anchors or special chars in id
+  const all = doc.getElementsByTagName('*');
+  for (let i = 0; i < all.length; i++) {
+    const el = all[i];
+    if (el.getAttribute('id') === fragment || el.getAttribute('name') === fragment) {
+      return el;
+    }
+  }
+  return null;
+}
+
+/**
+ * Checks whether an XHTML document is purely a navigation/TOC link page (no substantial prose).
+ */
+function isNavigationOnlyDocument(doc: Document, isManifestNav: boolean): boolean {
+  if (!doc.body) return true;
+  if (isManifestNav) {
+    const bodyClone = doc.body.cloneNode(true) as Element;
+    bodyClone.querySelectorAll('nav, script, style').forEach((n) => n.remove());
+    const nonNavWords = normalizeText(bodyClone.textContent || '')
+      .split(/\s+/)
+      .filter(Boolean).length;
+    return nonNavWords < 40;
+  }
+  return false;
+}
+
+/**
+ * Extracts one or more chapters from a single spine HTML/XHTML file.
+ * - Uses authoritative EPUB 3 `nav.xhtml` / EPUB 2 `toc.ncx` chapter names when available.
+ * - Automatically splits multi-chapter spine files at TOC `#fragment` anchor boundaries.
+ * - Falls back to in-document semantic headings (preserving `<header>`), OPF `<guide>`,
+ *   filtered `<title>`, or first-line chapter heuristics.
+ */
+function extractChaptersFromSpineHtml(params: {
+  htmlString: string;
+  tocEntriesForFile: TocEntry[];
+  guideTitle?: string;
+  bookTitle: string;
+  isManifestNav: boolean;
+}): RawExtractedChapter[] {
+  const { htmlString, tocEntriesForFile, guideTitle, bookTitle, isManifestNav } = params;
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(htmlString.replace(/^\uFEFF/, ''), 'text/html');
+
+  if (!doc.body || isNavigationOnlyDocument(doc, isManifestNav)) {
+    return [];
+  }
+
+  const headTitle = normalizeText(doc.querySelector('head > title')?.textContent || '');
+
+  // Check if multiple distinct TOC fragment anchors point into this single XHTML file
+  const fragmentTargets: Array<{ entry: TocEntry; element: Element }> = [];
+  const seenElements = new Set<Element>();
+  for (const entry of tocEntriesForFile) {
+    if (!entry.fragment) continue;
+    const targetEl = resolveAnchorElement(doc, entry.fragment);
+    if (targetEl && doc.body.contains(targetEl) && !seenElements.has(targetEl)) {
+      seenElements.add(targetEl);
+      fragmentTargets.push({ entry, element: targetEl });
+    }
+  }
+
+  // Ensure fragment targets are in true document order
+  fragmentTargets.sort((a, b) => {
+    const pos = a.element.compareDocumentPosition(b.element);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return a.entry.order - b.entry.order;
+  });
+
+  // Multi-chapter split within a single XHTML file (common in Project Gutenberg & Calibre EPUBs)
+  if (fragmentTargets.length >= 2) {
+    const results: RawExtractedChapter[] = [];
+    const fileLevelToc = tocEntriesForFile.find((e) => !e.fragment);
+
+    const extractSlice = (
+      startNode: Node | null,
+      endNode: Node | null,
+      preferredTitle: string | null
+    ) => {
+      try {
+        const range = doc.createRange();
+        if (startNode) {
+          range.setStartBefore(startNode);
+        } else {
+          range.setStart(doc.body, 0);
+        }
+        if (endNode) {
+          range.setEndBefore(endNode);
+        } else {
+          range.setEnd(doc.body, doc.body.childNodes.length);
+        }
+
+        const wrapper = doc.createElement('div');
+        wrapper.appendChild(range.cloneContents());
+
+        const headingProbe = extractHeadingFromContainer(wrapper, '', bookTitle);
+        const rawTitle = preferredTitle || headingProbe.title || '';
+        const paragraphs = extractParagraphsFromContainer(
+          wrapper,
+          rawTitle,
+          headingProbe.consumedHeadingTexts
+        );
+
+        let finalTitle = rawTitle;
+        let finalParagraphs = paragraphs;
+        if (!finalTitle) {
+          const inferred = inferTitleFromFirstParagraph(paragraphs, bookTitle);
+          if (inferred.title) {
+            finalTitle = inferred.title;
+            finalParagraphs = inferred.strippedParagraphs;
+          }
+        }
+
+        const content = finalParagraphs.join('\n\n');
+        const wordCount = content.split(/\s+/).filter(Boolean).length;
+        if (wordCount > 0) {
+          results.push({
+            title: finalTitle || '',
+            usedFallbackTitle: !finalTitle,
+            content,
+            wordCount,
+          });
+        }
+      } catch {
+        // Ignore malformed range slices and fall back cleanly below if nothing extracted
+      }
+    };
+
+    // Preserve substantial intro content before the first fragment anchor (if any)
+    extractSlice(null, fragmentTargets[0].element, fileLevelToc ? formatTocLabel(fileLevelToc) : null);
+    if (results.length === 1 && results[0].wordCount < 25) {
+      results.pop();
+    }
+
+    for (let i = 0; i < fragmentTargets.length; i++) {
+      const current = fragmentTargets[i];
+      const next = fragmentTargets[i + 1] ?? null;
+      const tocLabel = formatTocLabel(current.entry);
+      extractSlice(current.element, next ? next.element : null, tocLabel || null);
+    }
+
+    if (results.length > 0) {
+      return results;
+    }
+  }
+
+  // Standard single-chapter spine file:
+  // Priority 1: Authoritative TOC entry (EPUB 3 nav.xhtml or EPUB 2 toc.ncx)
+  const primaryTocEntry =
+    tocEntriesForFile.find((e) => !e.fragment) ?? tocEntriesForFile[0] ?? null;
+  const tocTitle = primaryTocEntry ? formatTocLabel(primaryTocEntry) : '';
+
+  // Priority 2: In-document semantic heading (preserving <header>) & filtered <title>
+  const headingProbe = extractHeadingFromContainer(doc.body, headTitle, bookTitle);
+
+  // Priority 3: OPF <guide> landmark title
+  const usableGuideTitle =
+    guideTitle && isUsableTitleCandidate(guideTitle, bookTitle) ? cleanChapterTitle(guideTitle) : '';
+
+  let resolvedTitle = tocTitle || headingProbe.title || usableGuideTitle || '';
+  let paragraphs = extractParagraphsFromContainer(
+    doc.body,
+    resolvedTitle,
+    headingProbe.consumedHeadingTexts
+  );
+
+  // Priority 4: First-line chapter pattern heuristic
+  if (!resolvedTitle) {
+    const inferred = inferTitleFromFirstParagraph(paragraphs, bookTitle);
+    if (inferred.title) {
+      resolvedTitle = inferred.title;
+      paragraphs = inferred.strippedParagraphs;
+    }
+  }
+
+  const content = paragraphs.join('\n\n');
+  const wordCount = content.split(/\s+/).filter(Boolean).length;
+  if (wordCount === 0) return [];
+
+  return [
+    {
+      title: resolvedTitle,
+      usedFallbackTitle: !resolvedTitle,
+      content,
+      wordCount,
+    },
+  ];
 }
 
 async function compressCoverImage(blob: Blob): Promise<string> {
@@ -119,46 +845,6 @@ async function compressCoverImage(blob: Blob): Promise<string> {
     };
     img.src = url;
   });
-}
-
-function extractChapterFromHtml(htmlString: string, fallbackTitle: string): { title: string; content: string } {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(htmlString.replace(/^\uFEFF/, ''), 'text/html');
-
-  // Remove non-reading elements
-  doc.querySelectorAll('script, style, noscript, nav, svg, header, footer').forEach((node) => node.remove());
-
-  const headingEl = doc.querySelector('h1, h2, h3, title');
-  const rawTitle = (headingEl?.textContent || '').replace(/\s+/g, ' ').trim();
-  const title = rawTitle && rawTitle.length <= 160 ? rawTitle : fallbackTitle;
-
-  const blockEls = Array.from(doc.querySelectorAll('p, blockquote, h1, h2, h3, h4, li'));
-  const paragraphs: string[] = [];
-
-  if (blockEls.length > 0) {
-    for (const el of blockEls) {
-      const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (text.length >= 2) {
-        // Avoid duplicating heading as first paragraph if identical
-        if (paragraphs.length === 0 && text === title && el.matches('h1, h2, h3')) {
-          continue;
-        }
-        paragraphs.push(text);
-      }
-    }
-  } else {
-    const bodyText = (doc.body?.textContent || '').replace(/\r\n/g, '\n');
-    bodyText
-      .split(/\n{2,}/)
-      .map((s) => s.replace(/\s+/g, ' ').trim())
-      .filter((s) => s.length >= 2)
-      .forEach((p) => paragraphs.push(p));
-  }
-
-  return {
-    title,
-    content: paragraphs.join('\n\n'),
-  };
 }
 
 function splitOversizedChapter(
@@ -243,11 +929,13 @@ async function detectContentDrm(archive: TolerantArchive, rootPrefix: string): P
   }
 }
 
-export async function parseEpubFile(file: File): Promise<ParsedEpubResult> {
+export async function parseEpubFile(file: File | Blob, fileNameOverride?: string): Promise<ParsedEpubResult> {
   const rawBuffer = await file.arrayBuffer();
   const rawBytes = new Uint8Array(rawBuffer);
   const archive = await resolveEpubArchive(rawBytes);
   const allPaths = archive.listPaths();
+  const resolvedFileName =
+    fileNameOverride || ('name' in file && typeof file.name === 'string' ? file.name : 'book.epub');
 
   // 1. Locate OPF via META-INF/container.xml (handles nested root folder & case differences)
   let rootPrefix = '';
@@ -297,7 +985,7 @@ export async function parseEpubFile(file: File): Promise<ParsedEpubResult> {
   const opfDir = getDirName(opfEntry.path);
 
   // 2. Metadata
-  const fallbackName = file.name.replace(/\.epub$/i, '').replace(/[_-]+/g, ' ').trim();
+  const fallbackName = resolvedFileName.replace(/\.epub$/i, '').replace(/[_-]+/g, ' ').trim();
   const title = (getFirstTextByLocalName(opfDoc, ['title']) || fallbackName || 'Untitled Book').slice(
     0,
     SCHEMA_LIMITS.TITLE_MAX
@@ -330,7 +1018,85 @@ export async function parseEpubFile(file: File): Promise<ParsedEpubResult> {
     }
   }
 
-  // 4. Cover image extraction
+  // 4. Authoritative Table of Contents extraction (EPUB 3 nav.xhtml -> EPUB 2 toc.ncx -> OPF guide)
+  let navTocEntries: TocEntry[] = [];
+  let ncxTocEntries: TocEntry[] = [];
+  let navManifestPathKey = '';
+
+  // 4a. EPUB 3 Navigation Document (`properties="nav"`)
+  for (const entry of manifest.values()) {
+    if (/\bnav\b/i.test(entry.properties)) {
+      const navPath = resolveZipPath(opfDir, entry.href);
+      const navFile = archive.findFile(navPath) || archive.findFile(entry.href, rootPrefix);
+      if (navFile) {
+        navManifestPathKey = normalizeArchivePath(navFile.path).toLowerCase();
+        try {
+          const navRaw = await navFile.getText();
+          navTocEntries = parseEpub3NavToc(navRaw, navFile.path);
+        } catch {
+          navTocEntries = [];
+        }
+      }
+      break;
+    }
+  }
+
+  // 4b. EPUB 2 NCX Table of Contents (`<spine toc="...">` or `application/x-dtbncx+xml`)
+  const spineEl = getElementsByLocalName(opfDoc, 'spine')[0];
+  const spineTocId = spineEl?.getAttribute('toc') || '';
+  let ncxHref = spineTocId ? manifest.get(spineTocId)?.href || '' : '';
+  if (!ncxHref) {
+    for (const entry of manifest.values()) {
+      if (
+        entry.mediaType.toLowerCase().includes('dtbncx') ||
+        entry.href.toLowerCase().endsWith('.ncx')
+      ) {
+        ncxHref = entry.href;
+        break;
+      }
+    }
+  }
+  let ncxFile = ncxHref
+    ? archive.findFile(resolveZipPath(opfDir, ncxHref)) || archive.findFile(ncxHref, rootPrefix)
+    : null;
+  if (!ncxFile) {
+    const fallbackNcxPath = allPaths.find((p) => p.toLowerCase().endsWith('.ncx'));
+    if (fallbackNcxPath) ncxFile = archive.findFile(fallbackNcxPath);
+  }
+  if (ncxFile) {
+    try {
+      const ncxRaw = await ncxFile.getText();
+      ncxTocEntries = parseEpub2NcxToc(ncxRaw, ncxFile.path);
+    } catch {
+      ncxTocEntries = [];
+    }
+  }
+
+  // Build path -> TocEntry[] lookup map (prefer EPUB 3 nav, supplement missing files from EPUB 2 NCX)
+  const tocByPath = new Map<string, TocEntry[]>();
+  const registerTocEntries = (list: TocEntry[], onlyIfPathMissing: boolean) => {
+    const grouped = new Map<string, TocEntry[]>();
+    for (const entry of list) {
+      const arr = grouped.get(entry.pathKey) ?? [];
+      // Deduplicate identical path + fragment pairs
+      if (!arr.some((existing) => existing.fragment === entry.fragment)) {
+        arr.push(entry);
+      }
+      grouped.set(entry.pathKey, arr);
+    }
+    for (const [key, entries] of grouped.entries()) {
+      if (onlyIfPathMissing && tocByPath.has(key)) continue;
+      tocByPath.set(key, entries);
+    }
+  };
+
+  registerTocEntries(navTocEntries, false);
+  registerTocEntries(ncxTocEntries, navTocEntries.length > 0);
+
+  // 4c. OPF <guide> landmark titles (secondary fallback for Preface, Dedication, Appendix, etc.)
+  const guideTitles = parseOpfGuideTitles(opfDoc, opfDir);
+
+  // 5. Cover image extraction
   let coverHref = '';
   let coverMediaType = '';
   const metaEls = getElementsByLocalName(opfDoc, 'meta');
@@ -382,9 +1148,9 @@ export async function parseEpubFile(file: File): Promise<ParsedEpubResult> {
     }
   }
 
-  // 5. Spine chapters (with resilient fallback to manifest HTML files)
+  // 6. Spine chapters (with resilient fallback to manifest HTML files)
   const itemrefEls = getElementsByLocalName(opfDoc, 'itemref');
-  const candidateHrefs: Array<{ href: string; mediaType: string }> = [];
+  const candidateHrefs: Array<{ href: string; mediaType: string; properties: string }> = [];
 
   for (const ref of itemrefEls) {
     const idref = ref.getAttribute('idref');
@@ -398,17 +1164,22 @@ export async function parseEpubFile(file: File): Promise<ParsedEpubResult> {
     ) {
       continue;
     }
-    candidateHrefs.push({ href: item.href, mediaType: item.mediaType });
+    candidateHrefs.push({
+      href: item.href,
+      mediaType: item.mediaType,
+      properties: item.properties,
+    });
   }
 
   // Fallback if spine was empty or had unmapped idrefs
   if (candidateHrefs.length === 0) {
     for (const item of manifest.values()) {
-      if (
-        item.mediaType.includes('html') ||
-        /\.(x?html?)$/i.test(item.href)
-      ) {
-        candidateHrefs.push({ href: item.href, mediaType: item.mediaType });
+      if (item.mediaType.includes('html') || /\.(x?html?)$/i.test(item.href)) {
+        candidateHrefs.push({
+          href: item.href,
+          mediaType: item.mediaType,
+          properties: item.properties,
+        });
       }
     }
   }
@@ -419,23 +1190,39 @@ export async function parseEpubFile(file: File): Promise<ParsedEpubResult> {
       .filter((p) => /\.(x?html?)$/i.test(p) && !p.toLowerCase().includes('nav.xhtml'))
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     for (const p of htmlPaths) {
-      candidateHrefs.push({ href: p, mediaType: 'application/xhtml+xml' });
+      candidateHrefs.push({ href: p, mediaType: 'application/xhtml+xml', properties: '' });
     }
   }
 
-  const extractedDocs: Array<{ title: string; content: string; wordCount: number }> = [];
+  const extractedDocs: RawExtractedChapter[] = [];
   for (const item of candidateHrefs) {
     const chapterPath = resolveZipPath(opfDir, item.href);
     const chapterFile =
       archive.findFile(chapterPath) || archive.findFile(item.href, rootPrefix);
     if (!chapterFile) continue;
 
+    const normalizedFileKey = normalizeArchivePath(chapterFile.path).toLowerCase();
+    const resolvedKey = chapterPath.toLowerCase();
+    const tocEntriesForFile =
+      tocByPath.get(normalizedFileKey) || tocByPath.get(resolvedKey) || [];
+    const guideTitle = guideTitles.get(normalizedFileKey) || guideTitles.get(resolvedKey);
+    const isManifestNav =
+      /\bnav\b/i.test(item.properties) ||
+      (Boolean(navManifestPathKey) && normalizedFileKey === navManifestPathKey);
+
     try {
       const rawHtml = await chapterFile.getText();
-      const extracted = extractChapterFromHtml(rawHtml, `Chapter ${extractedDocs.length + 1}`);
-      const wordCount = extracted.content.split(/\s+/).filter(Boolean).length;
-      if (wordCount > 0) {
-        extractedDocs.push({ ...extracted, wordCount });
+      const extractedList = extractChaptersFromSpineHtml({
+        htmlString: rawHtml,
+        tocEntriesForFile,
+        guideTitle,
+        bookTitle: title,
+        isManifestNav,
+      });
+      for (const ch of extractedList) {
+        if (ch.wordCount > 0) {
+          extractedDocs.push(ch);
+        }
       }
     } catch {
       // Skip individual unreadable entries without failing the entire book
@@ -447,8 +1234,15 @@ export async function parseEpubFile(file: File): Promise<ParsedEpubResult> {
   const substantialDocs = extractedDocs.filter((d) => d.wordCount >= 12);
   const docsToUse = substantialDocs.length > 0 ? substantialDocs : extractedDocs;
 
+  let sequentialChapterNumber = 1;
   for (const docItem of docsToUse) {
-    const splitParts = splitOversizedChapter(docItem.title, docItem.content);
+    const resolvedTitle =
+      docItem.title && !docItem.usedFallbackTitle
+        ? docItem.title
+        : `Chapter ${sequentialChapterNumber}`;
+    sequentialChapterNumber += 1;
+
+    const splitParts = splitOversizedChapter(resolvedTitle, docItem.content);
     for (const part of splitParts) {
       if (chapters.length < 480) {
         chapters.push(part);
@@ -474,7 +1268,7 @@ export async function parseEpubFile(file: File): Promise<ParsedEpubResult> {
     genre,
     description:
       description ||
-      `Imported from ${file.name} (${chapters.length} ${chapters.length === 1 ? 'chapter' : 'chapters'}, ${totalWords.toLocaleString()} words).`,
+      `Imported from ${resolvedFileName} (${chapters.length} ${chapters.length === 1 ? 'chapter' : 'chapters'}, ${totalWords.toLocaleString()} words).`,
     coverUrl,
     chapters,
     totalWords,
@@ -575,13 +1369,6 @@ export function computePauseTiming(
 /**
  * Computes a dynamic per-word display duration so that the effective reading rate strictly
  * matches `targetWpm` words per minute INCLUDING all punctuation, paragraph, and chapter pauses.
- *
- * Uses two complementary mechanisms:
- * 1. Rolling lookahead normalization: preserves natural pause ratios across punctuation/words
- *    while scaling the window's average word duration to exact `60000 / targetWpm`.
- * 2. Closed-loop schedule drift correction: smoothly absorbs browser timer jitter, irregular
- *    punctuation clusters, and chapter-title pauses over ~16 words so the cumulative rate stays
- *    strictly locked to `targetWpm` (e.g., 400 words strictly per 60 seconds).
  */
 export function computeDynamicWordDelayMs(params: {
   words: TokenizedWord[];

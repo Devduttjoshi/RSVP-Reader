@@ -34,6 +34,7 @@ import {
   ensureUserProfile,
   fetchFreshCloudSnapshot,
   loadChaptersFromCloud,
+  replaceCloudBookChapters,
   saveCloudReview,
   saveCloudSharedFavorite,
   subscribeUserBooks,
@@ -44,6 +45,12 @@ import {
   updateCloudBookSocial,
   updateCloudUserPrefs,
 } from '../lib/firestoreRepo';
+import { parseEpubFile } from '../lib/epubParser';
+import {
+  hydrateCustomFontFromVault,
+  installCustomFontFile,
+  removeCustomFont,
+} from '../lib/customFontManager';
 import { haptic } from '../lib/haptics';
 import { applyThemeToDocument, sanitizeCustomTheme } from '../lib/themeEngine';
 import {
@@ -54,10 +61,12 @@ import {
   type BookRecord,
   type BookReview,
   type BookStatus,
+  type CustomFontInfo,
   type CustomThemeColors,
   type FontSizeLevel,
   type LibrarySortOption,
   type ParsedEpubResult,
+  type ReaderFontFamily,
   type ReaderMode,
   type ReadingSession,
   type SharedFavorite,
@@ -81,6 +90,8 @@ export function useLibraryStore({ user, authReady }: UseLibraryStoreParams) {
     loadLocalSharedFavorites()
   );
   const [prefs, setPrefs] = useState(() => loadLocalPrefs());
+  const [customFont, setCustomFont] = useState<CustomFontInfo | null>(null);
+  const [customFontVersion, setCustomFontVersion] = useState(0);
   const [deviceVaultStats, setDeviceVaultStats] = useState({ bookCount: 0, totalBytes: 0 });
   const [cloudReady, setCloudReady] = useState(false);
   const [cloudBooksLoaded, setCloudBooksLoaded] = useState(false);
@@ -168,6 +179,28 @@ export function useLibraryStore({ user, authReady }: UseLibraryStoreParams) {
   useEffect(() => {
     void refreshVaultStats();
   }, [refreshVaultStats]);
+
+  // Hydrate any user-uploaded custom .ttf font from IndexedDB on startup
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const loaded = await hydrateCustomFontFromVault();
+      if (cancelled) return;
+      if (loaded) {
+        setCustomFont(loaded);
+        setCustomFontVersion((v) => v + 1);
+      } else if (prefsRef.current.defaultFontFamily === 'custom') {
+        setPrefs((prev) => {
+          const next = { ...prev, defaultFontFamily: 'serif' as const };
+          saveLocalPrefs(next);
+          return next;
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Firestore real-time sync gated strictly on Auth Readiness Gate (authReady && uid)
   useEffect(() => {
@@ -684,6 +717,83 @@ export function useLibraryStore({ user, authReady }: UseLibraryStoreParams) {
     [showToast]
   );
 
+  const reindexBookChapters = useCallback(
+    async (book: BookRecord): Promise<BookChapter[] | null> => {
+      const bin = await downloadEpubFromDeviceVault(book.id);
+      if (!bin) {
+        showToast('Original .epub file is not cached on this device.');
+        return null;
+      }
+
+      const parsed = await parseEpubFile(bin.blob, bin.fileName);
+      const refreshedChapters: BookChapter[] = parsed.chapters.map((ch, idx) => ({
+        id: sanitizeId(`ch_${idx}`),
+        bookId: book.id,
+        chapterIndex: idx,
+        title: ch.title,
+        content: ch.content,
+        wordCount: ch.wordCount,
+      }));
+
+      await saveBookToDeviceVault(book.id, refreshedChapters, bin.blob, bin.fileName);
+
+      // Preserve user's reading position across the refreshed chapter index
+      const safeWordIndex = Math.min(
+        Math.max(0, book.currentWordIndex),
+        Math.max(0, parsed.totalWords - 1)
+      );
+      let nextChapterIdx = 0;
+      let accWords = 0;
+      for (let i = 0; i < refreshedChapters.length; i++) {
+        const endWords = accWords + refreshedChapters[i].wordCount;
+        if (safeWordIndex < endWords || i === refreshedChapters.length - 1) {
+          nextChapterIdx = i;
+          break;
+        }
+        accWords = endWords;
+      }
+
+      let nextStorageType: 'cloud' | 'device' = book.storageType;
+      if (isCloudActive && uid) {
+        try {
+          nextStorageType = await replaceCloudBookChapters(
+            uid,
+            book.id,
+            refreshedChapters,
+            parsed.totalWords
+          );
+          if (nextChapterIdx !== book.currentChapterIndex) {
+            await updateCloudBookProgress(uid, {
+              bookId: book.id,
+              currentChapterIndex: nextChapterIdx,
+              currentWordIndex: safeWordIndex,
+              progressPercent: book.progressPercent,
+              status: book.status,
+            });
+          }
+        } catch (err) {
+          console.error('Failed to sync re-indexed chapters to Firestore:', err);
+        }
+      }
+
+      upsertBook({
+        ...book,
+        storageType: nextStorageType,
+        totalChapters: refreshedChapters.length,
+        totalWords: parsed.totalWords,
+        currentChapterIndex: nextChapterIdx,
+        currentWordIndex: safeWordIndex,
+        updatedAt: Date.now(),
+      });
+
+      await refreshVaultStats();
+      haptic.success();
+      showToast(`Extracted ${refreshedChapters.length} chapter names`);
+      return refreshedChapters;
+    },
+    [isCloudActive, refreshVaultStats, showToast, uid, upsertBook]
+  );
+
   const deleteBook = useCallback(
     async (book: BookRecord) => {
       await deleteBookFromDeviceVault(book.id);
@@ -767,6 +877,46 @@ export function useLibraryStore({ user, authReady }: UseLibraryStoreParams) {
       return next;
     });
   }, []);
+
+  const updateDefaultFontFamily = useCallback((fontFamily: ReaderFontFamily) => {
+    haptic.selection();
+    setPrefs((prev) => {
+      const next = { ...prev, defaultFontFamily: fontFamily };
+      saveLocalPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const uploadCustomFont = useCallback(
+    async (file: File): Promise<CustomFontInfo> => {
+      const installed = await installCustomFontFile(file);
+      setCustomFont(installed);
+      setCustomFontVersion((v) => v + 1);
+      setPrefs((prev) => {
+        const next = { ...prev, defaultFontFamily: 'custom' as const };
+        saveLocalPrefs(next);
+        return next;
+      });
+      haptic.success();
+      showToast(`Custom font "${installed.name}" enabled`);
+      return installed;
+    },
+    [showToast]
+  );
+
+  const clearCustomFont = useCallback(async () => {
+    await removeCustomFont();
+    setCustomFont(null);
+    setCustomFontVersion((v) => v + 1);
+    setPrefs((prev) => {
+      if (prev.defaultFontFamily !== 'custom') return prev;
+      const next = { ...prev, defaultFontFamily: 'serif' as const };
+      saveLocalPrefs(next);
+      return next;
+    });
+    haptic.selection();
+    showToast('Custom font removed');
+  }, [showToast]);
 
   const updateDefaultLibrarySort = useCallback((sort: LibrarySortOption) => {
     haptic.selection();
@@ -1132,6 +1282,8 @@ export function useLibraryStore({ user, authReady }: UseLibraryStoreParams) {
     reviews,
     sharedFavorites,
     prefs,
+    customFont,
+    customFontVersion,
     deviceVaultStats,
     toast,
     isCloudActive,
@@ -1155,6 +1307,7 @@ export function useLibraryStore({ user, authReady }: UseLibraryStoreParams) {
     shareFavorite,
     deleteSharedFavorite,
     downloadLocalEpub,
+    reindexBookChapters,
     deleteBook,
     updateDailyGoal,
     updateWpmPreference,
@@ -1162,6 +1315,9 @@ export function useLibraryStore({ user, authReady }: UseLibraryStoreParams) {
     updateSmartPauses,
     updateDefaultReaderMode,
     updateDefaultFontSizeLevel,
+    updateDefaultFontFamily,
+    uploadCustomFont,
+    clearCustomFont,
     updateDefaultLibrarySort,
     updateTheme,
     updateCustomTheme,

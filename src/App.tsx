@@ -489,6 +489,7 @@ export default function App() {
                               key={book.id}
                               book={book}
                               defaultWpm={store.prefs.defaultWpm}
+                              defaultReaderMode={store.prefs.defaultReaderMode}
                               onOpenDetail={(b) => coordinator.openBookDetail(b.id)}
                               onQuickRead={(b, mode) => void coordinator.launchReader(b, mode)}
                               onToggleFavorite={(b) => void store.toggleFavorite(b)}
@@ -560,6 +561,10 @@ export default function App() {
               onUpdateSmartPauses={store.updateSmartPauses}
               onUpdateDefaultReaderMode={store.updateDefaultReaderMode}
               onUpdateDefaultFontSize={store.updateDefaultFontSizeLevel}
+              onUpdateDefaultFontFamily={store.updateDefaultFontFamily}
+              customFont={store.customFont}
+              onUploadCustomFont={store.uploadCustomFont}
+              onClearCustomFont={store.clearCustomFont}
               onUpdateDailyGoal={store.updateDailyGoal}
               onUpdateDefaultLibrarySort={store.updateDefaultLibrarySort}
               onUpdateAutoSync={store.updateAutoSync}
@@ -586,6 +591,10 @@ export default function App() {
         <UploadEpubModal
           isOpen={coordinator.uploadOpen}
           initialFile={coordinator.droppedEpubFile}
+          defaultWpm={store.prefs.defaultWpm}
+          defaultFontSizeLevel={store.prefs.defaultFontSizeLevel}
+          defaultFontFamily={store.prefs.defaultFontFamily}
+          customFontVersion={store.customFontVersion}
           onClose={coordinator.closeUpload}
           onDirtyChange={coordinator.setUploadDirty}
           onConfirmImport={async (params) => {
@@ -640,6 +649,11 @@ export default function App() {
           chapters={coordinator.drawerChapters}
           loadingChapters={coordinator.loadingDrawerChapters}
           reviews={store.reviews}
+          defaultWpm={store.prefs.defaultWpm}
+          defaultFontSizeLevel={store.prefs.defaultFontSizeLevel}
+          defaultFontFamily={store.prefs.defaultFontFamily}
+          customFont={store.customFont}
+          customFontVersion={store.customFontVersion}
           onClose={coordinator.closeBookDetail}
           onDirtyChange={coordinator.setDrawerDirty}
           onLaunchReader={(b, mode, chIdx) => void coordinator.launchReader(b, mode, chIdx)}
@@ -653,6 +667,12 @@ export default function App() {
           onDeleteReview={store.deleteReview}
           onShareFavorite={store.shareFavorite}
           onDownloadLocalEpub={store.downloadLocalEpub}
+          onReindexChapters={async (b) => {
+            const refreshed = await store.reindexBookChapters(b);
+            if (refreshed) {
+              coordinator.setDrawerChapters(refreshed);
+            }
+          }}
           onDeleteBook={async (b) => {
             await store.deleteBook(b);
             coordinator.closeBookDetail();
@@ -669,6 +689,9 @@ export default function App() {
             defaultDynamicWpm={store.prefs.dynamicWpm}
             defaultSmartPauses={store.prefs.smartPauses}
             defaultFontSizeLevel={store.prefs.defaultFontSizeLevel}
+            defaultFontFamily={store.prefs.defaultFontFamily}
+            customFont={store.customFont}
+            customFontVersion={store.customFontVersion}
             theme={store.prefs.theme}
             customTheme={store.prefs.customTheme}
             onThemeChange={store.updateTheme}
@@ -676,6 +699,9 @@ export default function App() {
             onDynamicWpmChange={store.updateDynamicWpm}
             onSmartPausesChange={store.updateSmartPauses}
             onFontSizeLevelChange={store.updateDefaultFontSizeLevel}
+            onFontFamilyChange={store.updateDefaultFontFamily}
+            onUploadCustomFont={store.uploadCustomFont}
+            onClearCustomFont={store.clearCustomFont}
             onSaveProgress={store.saveProgress}
             onLogSession={store.logSession}
             onClose={coordinator.closeReader}

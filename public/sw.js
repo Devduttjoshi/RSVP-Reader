@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rsvp-reader-shell-v3';
+const CACHE_NAME = 'rsvp-reader-shell-v1.2.0';
 
 const APP_SHELL_ASSETS = [
   '/',

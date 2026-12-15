@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignLeft,
   BookOpen,
@@ -8,12 +8,21 @@ import {
   Download,
   Heart,
   Loader2,
+  RefreshCw,
   Share2,
   Star,
   Trash2,
   X,
   Zap,
 } from 'lucide-react';
+import {
+  formatPageRange,
+  formatReadingDuration,
+  getEstimatedPageViewport,
+  getFontFamilyLabel,
+  getFontSizeLabel,
+  paginateBookChapters,
+} from '../lib/chapterPaginator';
 import { haptic } from '../lib/haptics';
 import {
   SCHEMA_LIMITS,
@@ -21,6 +30,9 @@ import {
   type BookRecord,
   type BookReview,
   type BookStatus,
+  type CustomFontInfo,
+  type FontSizeLevel,
+  type ReaderFontFamily,
   type ReaderMode,
 } from '../types/library';
 import { BookCoverArt } from './BookCoverArt';
@@ -32,6 +44,11 @@ interface BookDetailDrawerProps {
   chapters: BookChapter[];
   loadingChapters: boolean;
   reviews: BookReview[];
+  defaultWpm: number;
+  defaultFontSizeLevel: FontSizeLevel;
+  defaultFontFamily: ReaderFontFamily;
+  customFont?: CustomFontInfo | null;
+  customFontVersion?: number;
   onClose: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onLaunchReader: (book: BookRecord, mode: ReaderMode, startChapterIndex?: number) => void;
@@ -49,6 +66,7 @@ interface BookDetailDrawerProps {
   onDeleteReview: (reviewId: string) => Promise<void>;
   onShareFavorite: (book: BookRecord, note: string) => Promise<void>;
   onDownloadLocalEpub: (book: BookRecord) => Promise<void>;
+  onReindexChapters?: (book: BookRecord) => Promise<void>;
   onDeleteBook: (book: BookRecord) => Promise<void>;
 }
 
@@ -63,6 +81,11 @@ export function BookDetailDrawer({
   chapters,
   loadingChapters,
   reviews,
+  defaultWpm,
+  defaultFontSizeLevel,
+  defaultFontFamily,
+  customFont = null,
+  customFontVersion = 0,
   onClose,
   onDirtyChange,
   onLaunchReader,
@@ -73,6 +96,7 @@ export function BookDetailDrawer({
   onDeleteReview,
   onShareFavorite,
   onDownloadLocalEpub,
+  onReindexChapters,
   onDeleteBook,
 }: BookDetailDrawerProps) {
   // Retain last non-null book briefly so the iOS sheet exit spring never flashes empty
@@ -93,6 +117,42 @@ export function BookDetailDrawer({
   const [shareSuccess, setShareSuccess] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
+  const [viewport, setViewport] = useState(() => getEstimatedPageViewport());
+
+  useEffect(() => {
+    if (!book) return;
+    const handleResize = () => {
+      const next = getEstimatedPageViewport();
+      setViewport((prev) =>
+        Math.abs(prev.width - next.width) > 4 || Math.abs(prev.height - next.height) > 4
+          ? next
+          : prev
+      );
+    };
+    handleResize();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [book]);
+
+  const paginatedBook = useMemo(() => {
+    void customFontVersion;
+    if (chapters.length === 0) return null;
+    return paginateBookChapters({
+      chapters,
+      containerWidth: viewport.width,
+      containerHeight: viewport.height,
+      fontSizeLevel: defaultFontSizeLevel,
+      fontFamily: defaultFontFamily,
+    });
+  }, [
+    chapters,
+    customFontVersion,
+    defaultFontFamily,
+    defaultFontSizeLevel,
+    viewport.height,
+    viewport.width,
+  ]);
 
   useEffect(() => {
     setActiveSection('overview');
@@ -180,9 +240,10 @@ export function BookDetailDrawer({
     }
   };
 
-  const estMinutesLeft = activeBook
-    ? Math.max(1, Math.round((activeBook.totalWords - activeBook.currentWordIndex) / 300))
-    : 1;
+  const remainingWords = activeBook
+    ? Math.max(0, activeBook.totalWords - activeBook.currentWordIndex)
+    : 0;
+  const remainingDurationLabel = formatReadingDuration(remainingWords, defaultWpm);
 
   const sectionOptions = [
     { id: 'overview', label: `Chapters (${activeBook?.totalChapters ?? 0})` },
@@ -270,7 +331,7 @@ export function BookDetailDrawer({
                       <span>
                         {activeBook.status === 'completed'
                           ? 'Completed'
-                          : `~${estMinutesLeft}m left`}
+                          : `${remainingDurationLabel} left`}
                       </span>
                     </div>
                     <div className="h-1.5 w-full bg-[var(--app-surface-2)] rounded-full overflow-hidden">
@@ -363,7 +424,7 @@ export function BookDetailDrawer({
             {/* Section Body */}
             <div className="p-5 sm:p-6">
               {activeSection === 'overview' && (
-                <div>
+                <div className="space-y-3">
                   {loadingChapters ? (
                     <div className="py-10 flex items-center justify-center gap-2 text-sm text-[var(--app-muted)]">
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -374,39 +435,95 @@ export function BookDetailDrawer({
                       Chapters unavailable. Re-import the EPUB or restore a backup.
                     </p>
                   ) : (
-                    /* iOS Inset Grouped Chapter List */
-                    <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] overflow-hidden divide-y divide-[var(--app-border)]">
-                      {chapters.map((ch, idx) => {
-                        const isCurrent = idx === activeBook.currentChapterIndex;
-                        return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="block text-xs font-medium text-[var(--app-text)]">
+                            {paginatedBook
+                              ? `${paginatedBook.totalPages.toLocaleString()} pages · ${formatReadingDuration(
+                                  paginatedBook.totalWords,
+                                  defaultWpm
+                                )}`
+                              : 'Table of Contents'}
+                          </span>
+                          <span className="block text-[11px] font-mono tabular-nums text-[var(--app-muted)]">
+                            {getFontFamilyLabel(defaultFontFamily, customFont?.name)} · {getFontSizeLabel(defaultFontSizeLevel)} · {defaultWpm} WPM
+                          </span>
+                        </div>
+                        {onReindexChapters && (
                           <button
-                            key={ch.id}
                             type="button"
-                            onClick={() => onLaunchReader(activeBook, 'rsvp', idx)}
-                            className={`w-full text-left px-4 py-3.5 min-h-[52px] transition-colors flex items-center justify-between gap-4 cursor-pointer active:bg-[var(--app-surface-2)] ${
-                              isCurrent
-                                ? 'bg-[var(--app-accent-soft)]'
-                                : 'hover:bg-[var(--app-surface-2)]/60'
-                            }`}
+                            disabled={reindexing}
+                            onClick={async () => {
+                              haptic.selection();
+                              setReindexing(true);
+                              try {
+                                await onReindexChapters(activeBook);
+                              } finally {
+                                setReindexing(false);
+                              }
+                            }}
+                            className="ios-press inline-flex items-center gap-1.5 text-xs font-medium text-[var(--app-accent)] hover:underline disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                           >
-                            <div className="min-w-0">
-                              <p
-                                className={`text-sm font-medium truncate ${
-                                  isCurrent ? 'text-[var(--app-accent)]' : 'text-[var(--app-text)]'
-                                }`}
-                              >
-                                {String(idx + 1).padStart(2, '0')}. {ch.title}
-                              </p>
-                              <p className="text-xs text-[var(--app-muted)] mt-0.5 font-mono tabular-nums">
-                                ~{Math.max(1, Math.round(ch.wordCount / 300))} min
-                                {isCurrent ? ' · Current' : ''}
-                              </p>
-                            </div>
-                            <ChevronRight className="w-4 h-4 text-[var(--app-muted)]/70 shrink-0" />
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${reindexing ? 'animate-spin' : ''}`}
+                            />
+                            {reindexing ? 'Extracting…' : 'Refresh Index'}
                           </button>
-                        );
-                      })}
-                    </div>
+                        )}
+                      </div>
+
+                      {/* iOS Inset Grouped Chapter Index with Page Numbers & WPM Duration */}
+                      <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] overflow-hidden divide-y divide-[var(--app-border)]">
+                        {chapters.map((ch, idx) => {
+                          const isCurrent = idx === activeBook.currentChapterIndex;
+                          const pageMeta = paginatedBook?.chapterIndex[idx];
+                          const durationText = formatReadingDuration(
+                            pageMeta?.wordCount ?? ch.wordCount,
+                            defaultWpm
+                          );
+                          return (
+                            <button
+                              key={ch.id}
+                              type="button"
+                              onClick={() => onLaunchReader(activeBook, 'rsvp', idx)}
+                              className={`w-full text-left px-4 py-3.5 min-h-[52px] transition-colors flex items-center justify-between gap-3 cursor-pointer active:bg-[var(--app-surface-2)] ${
+                                isCurrent
+                                  ? 'bg-[var(--app-accent-soft)]'
+                                  : 'hover:bg-[var(--app-surface-2)]/60'
+                              }`}
+                            >
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                <span
+                                  className={`font-mono tabular-nums text-xs font-medium pt-0.5 w-6 shrink-0 ${
+                                    isCurrent ? 'text-[var(--app-accent)]' : 'text-[var(--app-muted)]'
+                                  }`}
+                                >
+                                  {String(idx + 1).padStart(2, '0')}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <p
+                                    className={`text-sm font-medium leading-snug line-clamp-2 ${
+                                      isCurrent ? 'text-[var(--app-accent)]' : 'text-[var(--app-text)]'
+                                    }`}
+                                  >
+                                    {ch.title}
+                                  </p>
+                                  <p className="text-xs text-[var(--app-muted)] mt-0.5 font-mono tabular-nums">
+                                    {pageMeta
+                                      ? `${formatPageRange(pageMeta.startPage, pageMeta.endPage)} · `
+                                      : ''}
+                                    {durationText}
+                                    {isCurrent ? ' · Current' : ''}
+                                  </p>
+                                </div>
+                              </div>
+                              <ChevronRight className="w-4 h-4 text-[var(--app-muted)]/70 shrink-0" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
                   )}
                 </div>
               )}

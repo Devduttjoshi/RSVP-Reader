@@ -1,14 +1,29 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { FileText, Loader2, Upload, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, FileText, List, Loader2, Upload, X } from 'lucide-react';
+import {
+  formatPageRange,
+  formatReadingDuration,
+  getEstimatedPageViewport,
+  paginateBookChapters,
+} from '../lib/chapterPaginator';
 import { parseEpubFile } from '../lib/epubParser';
 import { haptic } from '../lib/haptics';
-import { SCHEMA_LIMITS, type ParsedEpubResult } from '../types/library';
+import {
+  SCHEMA_LIMITS,
+  type FontSizeLevel,
+  type ParsedEpubResult,
+  type ReaderFontFamily,
+} from '../types/library';
 import { BookCoverArt } from './BookCoverArt';
 import { Sheet } from './ios/Sheet';
 
 interface UploadEpubModalProps {
   isOpen: boolean;
   initialFile?: File | null;
+  defaultWpm: number;
+  defaultFontSizeLevel: FontSizeLevel;
+  defaultFontFamily: ReaderFontFamily;
+  customFontVersion?: number;
   onClose: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onConfirmImport: (params: {
@@ -37,6 +52,10 @@ const GENRE_SUGGESTIONS = [
 export function UploadEpubModal({
   isOpen,
   initialFile,
+  defaultWpm,
+  defaultFontSizeLevel,
+  defaultFontFamily,
+  customFontVersion = 0,
   onClose,
   onDirtyChange,
   onConfirmImport,
@@ -53,6 +72,20 @@ export function UploadEpubModal({
   const [author, setAuthor] = useState('');
   const [genre, setGenre] = useState('Fiction');
   const [description, setDescription] = useState('');
+  const [showChapterPreview, setShowChapterPreview] = useState(false);
+
+  const paginatedPreview = useMemo(() => {
+    void customFontVersion;
+    if (!parsed || parsed.chapters.length === 0) return null;
+    const viewport = getEstimatedPageViewport();
+    return paginateBookChapters({
+      chapters: parsed.chapters,
+      containerWidth: viewport.width,
+      containerHeight: viewport.height,
+      fontSizeLevel: defaultFontSizeLevel,
+      fontFamily: defaultFontFamily,
+    });
+  }, [customFontVersion, defaultFontFamily, defaultFontSizeLevel, parsed]);
 
   const resetForm = useCallback(() => {
     setSelectedFile(null);
@@ -61,6 +94,7 @@ export function UploadEpubModal({
     setAuthor('');
     setGenre('Fiction');
     setDescription('');
+    setShowChapterPreview(false);
     setError(null);
     setParsing(false);
     setSaving(false);
@@ -243,7 +277,8 @@ export function UploadEpubModal({
                 </div>
                 <div className="mt-2.5 text-center sm:text-left text-[11px] font-mono tabular-nums text-[var(--app-muted)] space-y-0.5">
                   <p>{parsed.chapters.length} chapters</p>
-                  <p>{parsed.totalWords.toLocaleString()} words</p>
+                  {paginatedPreview && <p>{paginatedPreview.totalPages.toLocaleString()} pages</p>}
+                  <p>{formatReadingDuration(parsed.totalWords, defaultWpm)} @ {defaultWpm}wpm</p>
                 </div>
               </div>
 
@@ -326,6 +361,58 @@ export function UploadEpubModal({
                   />
                 </div>
               </div>
+            </div>
+
+            {/* Extracted Chapter Index Preview */}
+            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] overflow-hidden">
+              <button
+                type="button"
+                aria-expanded={showChapterPreview}
+                onClick={() => {
+                  haptic.selection();
+                  setShowChapterPreview((prev) => !prev);
+                }}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--app-surface-2)]/60 transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 text-xs font-medium text-[var(--app-text)] min-w-0">
+                  <List className="w-3.5 h-3.5 text-[var(--app-accent)] shrink-0" />
+                  <span className="truncate">
+                    Chapter Index ({parsed.chapters.length}{' '}
+                    {parsed.chapters.length === 1 ? 'chapter' : 'chapters'}
+                    {paginatedPreview ? ` · ${paginatedPreview.totalPages.toLocaleString()} pages` : ''})
+                  </span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-[var(--app-muted)] shrink-0 transition-transform duration-200 ${
+                    showChapterPreview ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {showChapterPreview && (
+                <div className="max-h-44 overflow-y-auto border-t border-[var(--app-border)] divide-y divide-[var(--app-border)]">
+                  {parsed.chapters.map((ch, idx) => {
+                    const meta = paginatedPreview?.chapterIndex[idx];
+                    return (
+                      <div
+                        key={`${idx}-${ch.title}`}
+                        className="px-3.5 py-2 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="flex items-baseline gap-2.5 min-w-0">
+                          <span className="font-mono tabular-nums text-[11px] text-[var(--app-muted)] w-6 shrink-0">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <span className="text-[var(--app-text)] truncate">{ch.title}</span>
+                        </div>
+                        <span className="font-mono tabular-nums text-[11px] text-[var(--app-muted)] whitespace-nowrap shrink-0">
+                          {meta ? `${formatPageRange(meta.startPage, meta.endPage)} · ` : ''}
+                          {formatReadingDuration(meta?.wordCount ?? ch.wordCount, defaultWpm)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-between pt-4 border-t border-[var(--app-border)]">

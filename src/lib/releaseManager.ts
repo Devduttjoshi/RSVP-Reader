@@ -48,8 +48,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const MAX_NON_CRITICAL_DEFER_DAYS = 7;
 
 export const CLIENT_RELEASE: ReleaseManifest = normalizeManifest(bundledReleaseJson) ?? {
-  version: '1.1.0',
-  buildId: '2026.12.14.1',
+  version: '1.2.0',
+  buildId: '2026.12.14.2',
   releasedAt: new Date().toISOString(),
   severity: 'non-critical',
   reason: 'version-upgrade',
@@ -57,8 +57,8 @@ export const CLIENT_RELEASE: ReleaseManifest = normalizeManifest(bundledReleaseJ
   dbSchemaVersion: 1,
   maxDeferDays: MAX_NON_CRITICAL_DEFER_DAYS,
   minSupportedVersion: '1.0.0',
-  title: 'RSVP Reader 1.1.0',
-  summary: 'Local-first mobile launch and release update management.',
+  title: 'RSVP Reader 1.2.0',
+  summary: 'EPUB chapter name extraction, full-book pagination with WPM chapter durations, custom .ttf font uploads, and quick cover-tap reading.',
 };
 
 export function compareSemVer(a: string, b: string): number {
